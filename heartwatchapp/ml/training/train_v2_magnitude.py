@@ -16,8 +16,11 @@ Plain-language overview, in order (handoff 13):
 3. Apply the fixed pass rule (experiment_inputs.SUCCESS_RULE, exact
    arithmetic): on both held-out files and held-out wearers, mean >= motion
    rule - 5 points, worst seed >= motion rule - 10, mean >= tilt only + 20.
-4. Only if it passes: copy the current model (v1) to
-   ml/models/archive/<its version>/ (never overwritten), train one final
+4. Only if it passes: copy the current model to
+   ml/models/archive/<its version>/, or, if it is already this version,
+   to archive/<version>-<its git commit[:7]>/ (an identical existing copy
+   is reused; a different one stops the run before anything is written;
+   never overwritten), train one final
    model on every `train` file's windows with seed 0, and export
    .tflite + model_meta.json + parity.npz to ml/models/.
    If it fails, ml/models/ is not touched.
@@ -38,6 +41,7 @@ from __future__ import annotations
 import argparse
 import datetime
 import json
+import os
 from pathlib import Path
 from typing import Callable
 
@@ -52,8 +56,8 @@ from . import export, folds
 from .dataset import _concat
 from .input_variants import EXPERIMENT_CLASSES, LABEL_MAP, VARIANTS, Variant, relabel
 from .train import RUNS_DIR
-from .train_v1 import (BATCH_SIZE, EPOCHS, MODEL_FILES, PARITY_MAX_WINDOWS, _KerasPredictor,
-                       archive_existing, keras_convert, keras_fit, keras_versions)
+from .train_v1 import (BATCH_SIZE, EPOCHS, MODEL_FILES, PARITY_MAX_WINDOWS, ArchiveConflictError,
+                       _KerasPredictor, archive_existing, keras_convert, keras_fit, keras_versions)
 
 MODEL_VERSION = "har-cnn-v2-magnitude"
 INPUT_TRANSFORM = "magnitude"
@@ -67,7 +71,7 @@ NOTES = [
     "Reads only the old ESP-IDF log format (from_legacy_capture); sensor at the "
     "+-2 g / +-250 deg/s defaults for these captures.",
     "Ties a simple motion-threshold rule; not shown to be better than it yet.",
-    "Model files are git-ignored: teammates run this script to get the model.",
+    "Reproduce with: python -m heartwatchapp.ml.training.train_v2_magnitude at git.commit.",
 ]
 
 
@@ -109,6 +113,12 @@ def score_rule(results: list[dict], seeds=SEEDS) -> dict:
 
 # ---------------------------------------------------------------- helpers
 
+def repo_relative(path: str | Path, repo_root: str | Path) -> str:
+    """path relative to repo_root, POSIX style ('heartwatchapp/ml/captures.csv'),
+    never absolute: a path outside repo_root comes out as '../...'."""
+    return Path(os.path.relpath(Path(path).resolve(), Path(repo_root).resolve())).as_posix()
+
+
 def _new_run_dir(runs_dir: Path) -> Path:
     stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
     run_dir, k = runs_dir / f"{stamp}-v2", 2
@@ -142,8 +152,9 @@ def write_report(run_dir: Path, s: dict) -> Path:
     rule, names = s["pass_rule"], ex.RULE_NAMES
     if rule["passed"]:
         verdict = (f"**The `magnitude` model passed the fixed rule and was exported** as "
-                   f"`{MODEL_VERSION}` to `{s['exported']['model']}`. The previous model was archived "
-                   f"to `{s['archive']}`.")
+                   f"`{MODEL_VERSION}` to `{s['exported']['model']}`. "
+                   + (f"The previous model is archived in `{s['archive']}`." if s["archive"]
+                      else "There was no previous model to archive."))
     else:
         verdict = ("**The `magnitude` model did not pass the fixed rule (FAIL). Nothing was exported**; "
                    "`ml/models/` was not touched.")
@@ -226,7 +237,8 @@ def run(manifest_path: str | Path = MANIFEST_PATH, *, repo_root: str | Path = RE
     git = export.git_commit()
 
     s = {"model_version": MODEL_VERSION, "input_transform": INPUT_TRANSFORM, "git": git,
-         "manifest": {"path": str(manifest_path), "sha256": manifest_sha256(manifest_path)},
+         "manifest": {"path": repo_relative(manifest_path, repo_root),
+                      "sha256": manifest_sha256(manifest_path)},
          "classes": list(EXPERIMENT_CLASSES), "label_map": dict(LABEL_MAP), "seeds": list(seeds),
          "training": {"epochs": EPOCHS, "batch_size": BATCH_SIZE, "optimizer": "Adam(1e-3)",
                       "class_weights": None, "architecture": "train.build_model",
@@ -236,7 +248,10 @@ def run(manifest_path: str | Path = MANIFEST_PATH, *, repo_root: str | Path = RE
          "created_at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")}
 
     if rule["passed"]:
-        archive = archive_existing(models_dir)   # before anything is written to models_dir
+        # Before anything is written to models_dir. Re-exporting this same
+        # version archives the old one as <version>-<its commit[:7]>, or
+        # stops (ArchiveConflictError) if that folder holds different files.
+        archive = archive_existing(models_dir, MODEL_VERSION)
         train_all = _concat([f.train for f in files])
         live_all = _concat([f.live for f in files])
         model = fit_final(to_model_input(train_all.X), train_all.y, FINAL_SEED)
@@ -297,7 +312,11 @@ def main(argv=None) -> int:
     ap.add_argument("--folds-only", action="store_true",
                     help="print the folds and Still/Walking window counts; train nothing, write nothing")
     args = ap.parse_args(argv)
-    out = run(args.manifest, folds_only=args.folds_only)
+    try:
+        out = run(args.manifest, folds_only=args.folds_only)
+    except ArchiveConflictError as e:
+        print(f"STOPPED: {e}")
+        return 1
     if args.folds_only:
         print("Files (model class <- manifest label):")
         for f in out["files"]:

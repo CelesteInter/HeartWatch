@@ -219,7 +219,9 @@ def always_wrong(train_X, train_y, test_X, seed):
     return np.stack([walking, ~walking], axis=1).astype(np.float32)
 
 
-class TrainV2Test(FakeStudy):
+class V2RunBase(FakeStudy):
+    """A fake study plus a models dir holding OLD; run_v2 runs the export
+    with stub models. No test methods of its own."""
     OLD = {"har_cnn.tflite": b"v1 model", "parity.npz": b"v1 parity",
            "model_meta.json": json.dumps({"model_version": "har-cnn-v1"}).encode()}
 
@@ -249,6 +251,8 @@ class TrainV2Test(FakeStudy):
         return {str(p.relative_to(self.models)): p.read_bytes()
                 for p in sorted(self.models.rglob("*")) if p.is_file()}
 
+
+class TrainV2Test(V2RunBase):
     def test_failing_the_rule_exports_nothing_but_writes_the_report(self):
         before = self.models_snapshot()
         out = self.run_v2(always_wrong)
@@ -318,6 +322,160 @@ class TrainV2Test(FakeStudy):
         self.assertEqual(v2.FINAL_SEED, ex.SEEDS[0])
         self.assertIs(v2.SUCCESS_RULE, ex.SUCCESS_RULE)
         self.assertEqual(v2.VARIANT.channels, 2)
+
+
+# ------------------------------------ handoff 14, Phase A: re-export + provenance
+
+OLD_V2_COMMIT = "6135aa84ccfddf46df8e9b27fb73d28cfe59b283"
+
+
+def old_v2_files(meta_changes=None, model=b"old v2 model") -> dict:
+    meta = {"model_version": "har-cnn-v2-magnitude",
+            "git": {"commit": OLD_V2_COMMIT, "dirty": False},
+            "created_at": "2026-11-24T19:33:28+00:00"}
+    meta.update(meta_changes or {})
+    meta = {k: v for k, v in meta.items() if v is not None}
+    return {"har_cnn.tflite": model, "parity.npz": b"old v2 parity",
+            "model_meta.json": json.dumps(meta).encode()}
+
+
+class ReexportSameVersionTest(V2RunBase):
+    """Exporting v2 over an existing v2: the old export is archived under
+    <version>-<old commit[:7]> (or -<created_at YYYYMMDD> with no commit),
+    an identical existing archive is reused, a different one stops the run
+    before anything in models_dir changes."""
+    OLD = old_v2_files()
+    TAGGED = "har-cnn-v2-magnitude-6135aa8"
+
+    def archive_dir(self, name):
+        return self.models / "archive" / name
+
+    def files_in(self, folder):
+        return {p.name: p.read_bytes() for p in folder.iterdir()}
+
+    def test_same_version_rerun_archives_under_version_and_commit(self):
+        out = self.run_v2(still_walking_by_gyro)
+        self.assertTrue(out["passed"])
+        archive = self.archive_dir(self.TAGGED)
+        self.assertEqual(self.files_in(archive), self.OLD)              # old files arrive intact
+        self.assertFalse(self.archive_dir("har-cnn-v2-magnitude").exists())
+        self.assertEqual(Path(out["archive"]), archive)
+        self.assertEqual((self.models / "har_cnn.tflite").read_bytes(), b"fake v2 tflite")
+        report = Path(out["report"]).read_text()
+        self.assertIn(self.TAGGED, report)                               # names the folder actually used
+
+    def test_no_commit_in_the_old_metadata_uses_created_at_date(self):
+        for name, data in old_v2_files({"git": None}).items():
+            (self.models / name).write_bytes(data)
+        out = self.run_v2(still_walking_by_gyro)
+        archive = self.archive_dir("har-cnn-v2-magnitude-20261124")
+        self.assertEqual(Path(out["archive"]), archive)
+        self.assertEqual(self.files_in(archive), old_v2_files({"git": None}))
+
+    def test_identical_existing_archive_is_reused(self):
+        archive = self.archive_dir(self.TAGGED)
+        archive.mkdir(parents=True)
+        for name, data in self.OLD.items():
+            (archive / name).write_bytes(data)
+        stamps = {p.name: p.stat().st_mtime_ns for p in archive.iterdir()}
+        out = self.run_v2(still_walking_by_gyro)
+        self.assertTrue(out["passed"])
+        self.assertEqual(Path(out["archive"]), archive)
+        self.assertEqual(self.files_in(archive), self.OLD)
+        self.assertEqual({p.name: p.stat().st_mtime_ns for p in archive.iterdir()}, stamps)
+        self.assertEqual(sorted(p.name for p in (self.models / "archive").iterdir()), [self.TAGGED])
+        self.assertEqual((self.models / "har_cnn.tflite").read_bytes(), b"fake v2 tflite")
+
+    def test_different_existing_archive_raises_and_changes_nothing(self):
+        from ..ml.training import train_v1
+
+        archive = self.archive_dir(self.TAGGED)
+        archive.mkdir(parents=True)
+        for name, data in old_v2_files(model=b"a DIFFERENT old v2 model").items():
+            (archive / name).write_bytes(data)
+        before = self.models_snapshot()
+        with self.assertRaises(train_v1.ArchiveConflictError) as cm:
+            self.run_v2(still_walking_by_gyro)
+        self.assertIn(self.TAGGED, str(cm.exception))
+        self.assertEqual(self.models_snapshot(), before)                 # byte-for-byte unchanged
+        self.assertEqual(self.final_calls, [])                           # stopped before the final fit
+        self.assertFalse(self.runs.exists())
+
+    def test_a_missing_file_counts_as_different(self):
+        from ..ml.training import train_v1
+
+        archive = self.archive_dir(self.TAGGED)
+        archive.mkdir(parents=True)
+        for name, data in self.OLD.items():
+            if name != "parity.npz":
+                (archive / name).write_bytes(data)
+        before = self.models_snapshot()
+        with self.assertRaises(train_v1.ArchiveConflictError):
+            self.run_v2(still_walking_by_gyro)
+        self.assertEqual(self.models_snapshot(), before)
+
+    def test_failing_the_rule_still_leaves_models_untouched(self):
+        before = self.models_snapshot()
+        out = self.run_v2(always_wrong)
+        self.assertFalse(out["passed"])
+        self.assertEqual(self.models_snapshot(), before)
+
+
+class ArchiveDifferentVersionTest(TempDirTest):
+    """Different versions keep the old rule exactly: archive/<version>/,
+    and an existing folder is returned as it is."""
+
+    def test_existing_different_version_archive_is_returned_untouched(self):
+        from ..ml.training import train_v1
+
+        models = self.dir / "models"
+        models.mkdir()
+        for name, data in V2RunBase.OLD.items():
+            (models / name).write_bytes(data)
+        archive = models / "archive" / "har-cnn-v1"
+        archive.mkdir(parents=True)
+        (archive / "har_cnn.tflite").write_bytes(b"something else")
+        self.assertEqual(train_v1.archive_existing(models, "har-cnn-v2-magnitude"), archive)
+        self.assertEqual({p.name: p.read_bytes() for p in archive.iterdir()},
+                         {"har_cnn.tflite": b"something else"})
+
+
+class V2ProvenanceTest(V2RunBase):
+    def test_manifest_path_in_the_metadata_is_repo_relative(self):
+        inside = self.root / "heartwatchapp" / "ml" / "captures.csv"
+        inside.parent.mkdir(parents=True)
+        inside.write_bytes(self.manifest_path.read_bytes())
+        self.manifest_path = inside
+        self.run_v2(still_walking_by_gyro)
+        m = json.loads((self.models / "model_meta.json").read_text())["manifest"]
+        self.assertEqual(m["path"], "heartwatchapp/ml/captures.csv")
+        self.assertEqual(m["sha256"], hashlib.sha256(inside.read_bytes()).hexdigest())
+
+    def test_manifest_path_is_never_absolute(self):
+        self.run_v2(still_walking_by_gyro)                 # manifest outside the fake repo root
+        path = json.loads((self.models / "model_meta.json").read_text())["manifest"]["path"]
+        self.assertFalse(Path(path).is_absolute(), path)
+        self.assertNotIn(str(Path.home()), path)
+        self.assertNotIn(self.dir.name, path)
+
+    def test_notes_dont_say_the_model_is_git_ignored(self):
+        from ..ml.training import train_v2_magnitude as v2
+
+        self.run_v2(still_walking_by_gyro)
+        notes = json.loads((self.models / "model_meta.json").read_text())["notes"]
+        self.assertEqual(notes, v2.NOTES)
+        for note in notes:
+            self.assertNotIn("ignored", note.lower())
+        self.assertTrue(any("train_v2_magnitude" in n and "git.commit" in n for n in notes), notes)
+
+    def test_report_without_a_previous_model_says_so(self):
+        for p in list(self.models.iterdir()):
+            p.unlink()
+        out = self.run_v2(still_walking_by_gyro)
+        self.assertIsNone(out["archive"])
+        report = Path(out["report"]).read_text()
+        self.assertNotIn("`None`", report)
+        self.assertIn("no previous model", report)
 
 
 # ------------------------------------------------------ A4: predict_capture

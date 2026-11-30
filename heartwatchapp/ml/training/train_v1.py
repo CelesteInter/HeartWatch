@@ -106,17 +106,73 @@ def keras_versions() -> dict:
 
 # ---------------------------------------------------------------- helpers
 
-def archive_existing(models_dir: Path) -> Path | None:
+class ArchiveConflictError(FileExistsError):
+    """The archive folder for the current model already holds different
+    files. Raised before anything in models_dir is written."""
+
+
+def _archive_tag(meta: dict) -> str:
+    """Tells two exports of the same version apart: the old export's git
+    commit [:7], else its created_at date as YYYYMMDD."""
+    git = meta.get("git")
+    commit = git.get("commit") if isinstance(git, dict) else None
+    if isinstance(commit, str) and commit:
+        return commit[:7]
+    try:
+        return datetime.datetime.fromisoformat(str(meta.get("created_at"))).strftime("%Y%m%d")
+    except ValueError:
+        return "undated"
+
+
+def _same_model_files(a: Path, b: Path) -> bool:
+    """Every MODEL_FILES entry is present in both with identical bytes, or
+    absent from both."""
+    for name in MODEL_FILES:
+        pa, pb = a / name, b / name
+        if pa.is_file() != pb.is_file():
+            return False
+        if pa.is_file() and pa.read_bytes() != pb.read_bytes():
+            return False
+    return True
+
+
+def _archive_same_version(models_dir: Path, meta: dict, version: str) -> Path:
+    """Re-export of the same version: archive/<version>-<tag>/. An existing
+    folder with identical files is reused; with different files the run
+    stops (ArchiveConflictError) -- never overwritten, never merged."""
+    dest = models_dir / "archive" / f"{version}-{_archive_tag(meta)}"
+    if dest.exists():
+        if _same_model_files(models_dir, dest):
+            return dest
+        raise ArchiveConflictError(
+            f"{dest} already exists and holds different files from the model in {models_dir}; "
+            "nothing was written. Move one of them aside and run again.")
+    dest.mkdir(parents=True)
+    for name in MODEL_FILES:
+        if (models_dir / name).is_file():
+            shutil.copy2(models_dir / name, dest / name)
+    return dest
+
+
+def archive_existing(models_dir: Path, new_version: str | None = None) -> Path | None:
     """Copy the model currently in models_dir to models_dir/archive/<its
     model_version>/, unless that folder already exists. Never deletes or
-    overwrites anything. Returns the archive folder, or None."""
+    overwrites anything. Returns the archive folder, or None.
+
+    new_version: the version about to be exported. If the current model
+    has that same version, it goes to archive/<version>-<commit[:7]>/
+    instead (see _archive_same_version). None (v1's call) keeps the rule
+    above unchanged."""
     meta_path = models_dir / "model_meta.json"
     if not meta_path.is_file():
         return None
     try:
-        version = json.loads(meta_path.read_text()).get("model_version") or "unknown"
+        meta = json.loads(meta_path.read_text())
+        version = meta.get("model_version") or "unknown"
     except (ValueError, OSError):
-        version = "unknown"
+        meta, version = None, "unknown"
+    if new_version is not None and isinstance(meta, dict) and version == new_version:
+        return _archive_same_version(models_dir, meta, str(version))
     dest = models_dir / "archive" / str(version)
     if dest.exists():
         return dest
