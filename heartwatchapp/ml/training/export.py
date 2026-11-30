@@ -1,6 +1,8 @@
 """Exports a trained Keras model for the app (training environment only).
 
-Writes into ml/models/ (git-ignored):
+Writes into ml/models/ (these three files are tracked in git; the
+current v2 model is committed, so writing here changes tracked files;
+ml/models/archive/ stays git-ignored):
 - har_cnn.tflite   float32, no quantization
 - model_meta.json  what the model expects + where it came from; the app's
                    ActivityClassifier.load() checks it against ml/spec.py

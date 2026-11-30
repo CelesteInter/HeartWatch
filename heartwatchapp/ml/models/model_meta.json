@@ -1,0 +1,583 @@
+{
+  "model_version": "har-cnn-v2-magnitude",
+  "classes": [
+    "Still",
+    "Walking"
+  ],
+  "rate_hz": 10,
+  "window_samples": 50,
+  "channels": [
+    "ax",
+    "ay",
+    "az",
+    "gx",
+    "gy",
+    "gz"
+  ],
+  "normalization": {
+    "accel_g": 4.0,
+    "gyro_dps": 500.0
+  },
+  "input_transform": "magnitude",
+  "input_channels": 2,
+  "label_map": {
+    "Standing": "Still",
+    "Sitting": "Still",
+    "Walking": "Walking"
+  },
+  "bin_ms": 100,
+  "trim_s": 5,
+  "train_hop_samples": 25,
+  "live_hop_samples": 50,
+  "input_shape": [
+    1,
+    50,
+    2
+  ],
+  "manifest": {
+    "path": "heartwatchapp/ml/captures.csv",
+    "sha256": "d522ae831d0e54e8a1875522a73668b4b0d29f6e3ca2936867c313bdede55e2c"
+  },
+  "captures": [
+    {
+      "path": "HeartWatch/test/Standing.txt",
+      "label": "Standing",
+      "model_class": "Still",
+      "wearer": "Dylan",
+      "sha256": "faec7217503bad1a36a342dd98d081f3d2a4c28a12d2be8c3dc8802be2a54e3e",
+      "eol_rows": 0
+    },
+    {
+      "path": "HeartWatch/test/Walking.txt",
+      "label": "Walking",
+      "model_class": "Walking",
+      "wearer": "Dylan",
+      "sha256": "2fd9ea0677e5aa2b878f2f803263135f695b9547c26e14d3f847dbfb66b0fa89",
+      "eol_rows": 0
+    },
+    {
+      "path": "HeartWatch/test/BobbyStand.txt",
+      "label": "Standing",
+      "model_class": "Still",
+      "wearer": "Bobby",
+      "sha256": "e2eb72d854fd35964999417616dba562b7179bfd6e1f0c58a6bf71c64fe337e4",
+      "eol_rows": 1
+    },
+    {
+      "path": "HeartWatch/test/BobbyWalking.txt",
+      "label": "Walking",
+      "model_class": "Walking",
+      "wearer": "Bobby",
+      "sha256": "820993a38cd0486f430e9c87219f3d6202cffcf1e2267eb1a3ae23f76c9cd2de",
+      "eol_rows": 2
+    },
+    {
+      "path": "HeartWatch/test/BobbySitting.txt",
+      "label": "Sitting",
+      "model_class": "Still",
+      "wearer": "Bobby",
+      "sha256": "4d79beabb1362a66aa7d6e248579afe8cfca2e3be8bfd7bb3adf11606246eb87",
+      "eol_rows": 3
+    }
+  ],
+  "excluded": [
+    "HeartWatch/test/Running.txt"
+  ],
+  "train_windows": {
+    "Still": 172,
+    "Walking": 144
+  },
+  "live_windows": {
+    "Still": 87,
+    "Walking": 73
+  },
+  "folds": [
+    {
+      "name": "file HeartWatch/test/Standing.txt",
+      "kind": "file",
+      "test_paths": [
+        "HeartWatch/test/Standing.txt"
+      ],
+      "status": "scored",
+      "test_windows": 20,
+      "test_counts": {
+        "Still": 20
+      },
+      "cnn": {
+        "seeds": [
+          0,
+          1,
+          2
+        ],
+        "per_seed": [
+          [
+            19,
+            20
+          ],
+          [
+            19,
+            20
+          ],
+          [
+            19,
+            20
+          ]
+        ],
+        "mean_correct": 19.0,
+        "worst": [
+          19,
+          20
+        ]
+      },
+      "rules": {
+        "majority": [
+          0,
+          20
+        ],
+        "motion_rule": [
+          20,
+          20
+        ],
+        "tilt_only": [
+          20,
+          20
+        ]
+      }
+    },
+    {
+      "name": "file HeartWatch/test/Walking.txt",
+      "kind": "file",
+      "test_paths": [
+        "HeartWatch/test/Walking.txt"
+      ],
+      "status": "scored",
+      "test_windows": 8,
+      "test_counts": {
+        "Walking": 8
+      },
+      "cnn": {
+        "seeds": [
+          0,
+          1,
+          2
+        ],
+        "per_seed": [
+          [
+            7,
+            8
+          ],
+          [
+            7,
+            8
+          ],
+          [
+            7,
+            8
+          ]
+        ],
+        "mean_correct": 7.0,
+        "worst": [
+          7,
+          8
+        ]
+      },
+      "rules": {
+        "majority": [
+          0,
+          8
+        ],
+        "motion_rule": [
+          7,
+          8
+        ],
+        "tilt_only": [
+          0,
+          8
+        ]
+      }
+    },
+    {
+      "name": "file HeartWatch/test/BobbyStand.txt",
+      "kind": "file",
+      "test_paths": [
+        "HeartWatch/test/BobbyStand.txt"
+      ],
+      "status": "scored",
+      "test_windows": 43,
+      "test_counts": {
+        "Still": 43
+      },
+      "cnn": {
+        "seeds": [
+          0,
+          1,
+          2
+        ],
+        "per_seed": [
+          [
+            43,
+            43
+          ],
+          [
+            43,
+            43
+          ],
+          [
+            43,
+            43
+          ]
+        ],
+        "mean_correct": 43.0,
+        "worst": [
+          43,
+          43
+        ]
+      },
+      "rules": {
+        "majority": [
+          0,
+          43
+        ],
+        "motion_rule": [
+          43,
+          43
+        ],
+        "tilt_only": [
+          0,
+          43
+        ]
+      }
+    },
+    {
+      "name": "file HeartWatch/test/BobbyWalking.txt",
+      "kind": "file",
+      "test_paths": [
+        "HeartWatch/test/BobbyWalking.txt"
+      ],
+      "status": "scored",
+      "test_windows": 65,
+      "test_counts": {
+        "Walking": 65
+      },
+      "cnn": {
+        "seeds": [
+          0,
+          1,
+          2
+        ],
+        "per_seed": [
+          [
+            65,
+            65
+          ],
+          [
+            65,
+            65
+          ],
+          [
+            65,
+            65
+          ]
+        ],
+        "mean_correct": 65.0,
+        "worst": [
+          65,
+          65
+        ]
+      },
+      "rules": {
+        "majority": [
+          0,
+          65
+        ],
+        "motion_rule": [
+          65,
+          65
+        ],
+        "tilt_only": [
+          0,
+          65
+        ]
+      }
+    },
+    {
+      "name": "file HeartWatch/test/BobbySitting.txt",
+      "kind": "file",
+      "test_paths": [
+        "HeartWatch/test/BobbySitting.txt"
+      ],
+      "status": "scored",
+      "test_windows": 24,
+      "test_counts": {
+        "Still": 24
+      },
+      "cnn": {
+        "seeds": [
+          0,
+          1,
+          2
+        ],
+        "per_seed": [
+          [
+            24,
+            24
+          ],
+          [
+            24,
+            24
+          ],
+          [
+            24,
+            24
+          ]
+        ],
+        "mean_correct": 24.0,
+        "worst": [
+          24,
+          24
+        ]
+      },
+      "rules": {
+        "majority": [
+          0,
+          24
+        ],
+        "motion_rule": [
+          24,
+          24
+        ],
+        "tilt_only": [
+          24,
+          24
+        ]
+      }
+    },
+    {
+      "name": "wearer Bobby",
+      "kind": "wearer",
+      "test_paths": [
+        "HeartWatch/test/BobbyStand.txt",
+        "HeartWatch/test/BobbyWalking.txt",
+        "HeartWatch/test/BobbySitting.txt"
+      ],
+      "status": "scored",
+      "test_windows": 132,
+      "test_counts": {
+        "Still": 67,
+        "Walking": 65
+      },
+      "cnn": {
+        "seeds": [
+          0,
+          1,
+          2
+        ],
+        "per_seed": [
+          [
+            132,
+            132
+          ],
+          [
+            132,
+            132
+          ],
+          [
+            132,
+            132
+          ]
+        ],
+        "mean_correct": 132.0,
+        "worst": [
+          132,
+          132
+        ]
+      },
+      "rules": {
+        "majority": [
+          67,
+          132
+        ],
+        "motion_rule": [
+          132,
+          132
+        ],
+        "tilt_only": [
+          67,
+          132
+        ]
+      }
+    },
+    {
+      "name": "wearer Dylan",
+      "kind": "wearer",
+      "test_paths": [
+        "HeartWatch/test/Standing.txt",
+        "HeartWatch/test/Walking.txt"
+      ],
+      "status": "scored",
+      "test_windows": 28,
+      "test_counts": {
+        "Still": 20,
+        "Walking": 8
+      },
+      "cnn": {
+        "seeds": [
+          0,
+          1,
+          2
+        ],
+        "per_seed": [
+          [
+            28,
+            28
+          ],
+          [
+            28,
+            28
+          ],
+          [
+            28,
+            28
+          ]
+        ],
+        "mean_correct": 28.0,
+        "worst": [
+          28,
+          28
+        ]
+      },
+      "rules": {
+        "majority": [
+          20,
+          28
+        ],
+        "motion_rule": [
+          27,
+          28
+        ],
+        "tilt_only": [
+          20,
+          28
+        ]
+      }
+    }
+  ],
+  "pass_rule": {
+    "text": "A variant counts as learning motion only if, on BOTH held-out files and held-out wearers: (1) its mean over 3 seeds >= motion rule - 5 percentage points; (2) its worst seed >= motion rule - 10 points; (3) its mean >= tilt only + 20 points. Scores are totals over the scored folds; a seed's score is its total over all folds.",
+    "checks": {
+      "files": {
+        "mean_vs_motion": {
+          "pass": true,
+          "value_pct": 98.75,
+          "needed_pct": 94.375
+        },
+        "worst_vs_motion": {
+          "pass": true,
+          "value_pct": 98.75,
+          "needed_pct": 89.375
+        },
+        "mean_vs_tilt": {
+          "pass": true,
+          "value_pct": 98.75,
+          "needed_pct": 47.5
+        }
+      },
+      "wearers": {
+        "mean_vs_motion": {
+          "pass": true,
+          "value_pct": 100.0,
+          "needed_pct": 94.375
+        },
+        "worst_vs_motion": {
+          "pass": true,
+          "value_pct": 100.0,
+          "needed_pct": 89.375
+        },
+        "mean_vs_tilt": {
+          "pass": true,
+          "value_pct": 100.0,
+          "needed_pct": 74.375
+        }
+      }
+    },
+    "passed": true
+  },
+  "seeds": {
+    "folds": [
+      0,
+      1,
+      2
+    ],
+    "final": 0
+  },
+  "training": {
+    "epochs": 40,
+    "batch_size": 16,
+    "optimizer": "Adam(1e-3)",
+    "class_weights": null,
+    "architecture": "train.build_model",
+    "outputs": 2
+  },
+  "notes": [
+    "Still vs Walking only: Sitting and Standing are both Still.",
+    "Running is not a model class (its only capture clips at +-2 g).",
+    "Reads only the old ESP-IDF log format (from_legacy_capture); sensor at the +-2 g / +-250 deg/s defaults for these captures.",
+    "Ties a simple motion-threshold rule; not shown to be better than it yet.",
+    "Reproduce with: python -m heartwatchapp.ml.training.train_v2_magnitude at git.commit."
+  ],
+  "git": {
+    "commit": "b978fd47aac4b78a5b14f28118d0ef0fa66a2d37",
+    "dirty": false
+  },
+  "converter": {
+    "path": "from_keras_model",
+    "from_keras_model_error": null
+  },
+  "parity_windows": 16,
+  "created_at": "2026-11-30T21:10:50+00:00",
+  "tensorflow_version": "2.21.0",
+  "keras_version": "3.15.1",
+  "numpy_version": "2.4.6",
+  "python_version": "3.11.4",
+  "pip_freeze": [
+    "absl-py==2.5.1",
+    "astunparse==1.6.3",
+    "certifi==2026.10.23",
+    "charset-normalizer==3.5.2",
+    "contourpy==1.3.3",
+    "cycler==0.12.1",
+    "flatbuffers==25.12.19",
+    "fonttools==4.68.0",
+    "gast==0.7.0",
+    "google-pasta==0.2.0",
+    "grpcio==1.85.1",
+    "h5py==3.14.0",
+    "idna==3.20",
+    "keras==3.15.1",
+    "kiwisolver==1.5.1",
+    "libclang==18.1.1",
+    "markdown-it-py==4.2.0",
+    "matplotlib==3.11.2",
+    "mdurl==0.1.2",
+    "ml_dtypes==0.6.0",
+    "namex==0.1.0",
+    "numpy==2.4.6",
+    "opt_einsum==3.4.0",
+    "optree==0.20.0",
+    "packaging==26.3",
+    "pillow==13.0.0",
+    "protobuf==7.36.2",
+    "Pygments==2.21.0",
+    "pyparsing==3.3.3",
+    "python-dateutil==4.0.0",
+    "requests==2.34.2",
+    "rich==15.0.0",
+    "six==1.17.0",
+    "tensorflow==2.21.0",
+    "termcolor==3.3.0",
+    "typing_extensions==4.16.0",
+    "tzdata==2026.6",
+    "urllib3==2.8.0",
+    "wrapt==2.5.2"
+  ]
+}

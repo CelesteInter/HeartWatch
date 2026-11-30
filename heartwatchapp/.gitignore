@@ -4,7 +4,10 @@ __pycache__/
 *.db
 *.db-wal
 *.db-shm
-ml/models/
+ml/models/*
+!ml/models/har_cnn.tflite
+!ml/models/model_meta.json
+!ml/models/parity.npz
 ml/runs/
 .ua/
 eval_results/

@@ -519,8 +519,10 @@ then test), scores three simple baselines (majority class, a motion
 threshold, and a tilt-only check), trains a small 1D CNN on the training
 windows only, and writes:
 
-- `ml/models/har_cnn.tflite`, `model_meta.json` and `parity.npz`
-  (git-ignored). The metadata records the classes, rate, window,
+- `ml/models/har_cnn.tflite`, `model_meta.json` and `parity.npz`.
+  These three are tracked in git (the committed copy is the v2 model,
+  below), so running an export changes tracked files;
+  `ml/models/archive/` stays local and git-ignored. The metadata records the classes, rate, window,
   normalization, the captures' SHA-256s, the git commit, the converter
   path used, and the training venv's full `pip freeze`.
 - `ml/runs/<timestamp>/report.md` (git-ignored): window counts, baseline
@@ -670,9 +672,11 @@ rec = recording.from_log_dump("Walking_20261110_01.txt", rate_hz=50,
 
 ### Getting the activity model and running it on a log
 
-The model file isn't stored in git, so you make it yourself once. The export script checks the model on recordings it never saw. It saves the model only if it does at least about as well as a simple "is the wrist moving?" rule. Then `predict_capture` tells you, for any recorded log, when the wearer was **Still** and when they were **Walking**. Sitting and Standing both count as Still. Running isn't recognised.
+The v2 model (`har-cnn-v2-magnitude`) is in the repo: `heartwatchapp/ml/models/har_cnn.tflite`, `model_meta.json` and `parity.npz`. So `predict_capture` and `check_model` work with only the app venv (`heartwatchapp/.venv`); no TensorFlow needed. `predict_capture` tells you, for any recorded log, when the wearer was **Still** and when they were **Walking**. Sitting and Standing both count as Still. Running isn't recognised. `ml/models/archive/` and `ml/runs/` stay local and git-ignored.
 
-1. **Export the model** (training environment, from the repo root, about a minute):
+> **Before you pull the commit that added the model:** if you have your own `heartwatchapp/ml/models/` from running training, move it aside first (`mv heartwatchapp/ml/models ~/heartwatch-models-backup`). The pull succeeds without any warning, but it silently replaces your local `har_cnn.tflite` and `model_meta.json` with the committed ones.
+
+1. **Reproduce the model** (optional; training environment, from the repo root, about a minute). `train_v2_magnitude` rebuilds the committed model: re-exported at commit `b978fd4`, it gave a byte-identical `har_cnn.tflite`. The export script checks the model on recordings it never saw, and saves it only if it does at least about as well as a simple "is the wrist moving?" rule:
    ```
    heartwatchapp/ml/training/.venv/bin/python -B -m heartwatchapp.ml.training.train_v2_magnitude
    ```
