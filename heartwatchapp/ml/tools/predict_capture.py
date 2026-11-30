@@ -23,7 +23,8 @@ at (nothing is guessed). With --manifest (or a .csv), every manifest row
 is run with its own ranges and label, and a summary line per file shows
 the manifest label mapped through the model's label_map (✓ when most
 windows agree, ✗ when not; a label the model has no class for, like
-Running for v2, is "not a model class").
+Running for v2, is "not a model class"; an `unlabeled` row, as in a
+captures folder's imports.csv, shows "no label").
 An unreadable, empty or too-short log gives a one-line error, not a
 traceback. Writes nothing.
 """
@@ -31,126 +32,58 @@ traceback. Writes nothing.
 from __future__ import annotations
 
 import argparse
-import collections
 import sys
 from pathlib import Path
 
 from .. import spec
-from ..inference import CLASSES, METADATA_PATH, MODEL_PATH, ActivityClassifier, ModelMetadataError
-from ..manifest import MANIFEST_PATH, REPO_ROOT, ManifestError, load_manifest, load_recording
-from ..preprocess import prepare
+from ..capture_analysis import (CaptureError, analyze, classify, fmt_time, merge_segments,  # noqa: F401
+                                model_info, read_capture)
+from ..inference import METADATA_PATH, MODEL_PATH, ActivityClassifier, ModelMetadataError
+from ..manifest import (MANIFEST_PATH, REPO_ROOT, UNLABELED, ManifestError, load_manifest,
+                        load_recording)
 from ..recording import from_legacy_capture
 
-
-class CaptureError(Exception):
-    """A capture that can't be classified, with a one-line reason."""
+# The analysis itself lives in ml/capture_analysis.py (shared with the
+# app's capture import); this module only parses arguments and prints.
+# CaptureError, fmt_time, merge_segments and classify are re-exported here
+# for existing callers.
+_model_info = model_info
+_read_capture = read_capture
 
 
 def _pct(c: int, n: int) -> str:
     return f"{100 * c / n:.0f}%" if n else "n/a"
 
 
-def fmt_time(ms: int) -> str:
-    """Milliseconds -> m:ss (h:mm:ss from an hour), whole seconds rounded down."""
-    s = int(ms) // 1000
-    h, rest = divmod(s, 3600)
-    m, s = divmod(rest, 60)
-    return f"{h}:{m:02d}:{s:02d}" if h else f"{m}:{s:02d}"
-
-
-def merge_segments(windows) -> list[tuple[int, int, str, int]]:
-    """windows: (start_ms, end_ms, label) in time order. Neighbouring
-    windows with the same label merge when one starts where the previous
-    ended; a time gap (a dropped window, a pause) starts a new segment.
-    Returns (start_ms, end_ms, label, n_windows) per segment."""
-    out: list[list] = []
-    for start, end, label in windows:
-        if out and out[-1][2] == label and out[-1][1] == start:
-            out[-1][1] = end
-            out[-1][3] += 1
-        else:
-            out.append([start, end, label, 1])
-    return [tuple(s) for s in out]
-
-
-def _model_info(classifier) -> tuple[list[str], dict, str]:
-    """classes, label_map, transform -- with the v1 defaults for a
-    classifier that doesn't say (test stubs)."""
-    classes = list(getattr(classifier, "classes", CLASSES))
-    label_map = getattr(classifier, "label_map", None) or {c: c for c in classes}
-    return classes, dict(label_map), getattr(classifier, "input_transform", "raw")
-
-
-def _read_capture(load):
-    """Run a loader; turn the ways a log can be unreadable into CaptureError."""
-    try:
-        return load()
-    except FileNotFoundError:
-        raise CaptureError("file not found") from None
-    except IsADirectoryError:
-        raise CaptureError("is a directory, not a log file") from None
-    except UnicodeDecodeError:
-        raise CaptureError("not a text log (not UTF-8)") from None
-    except PermissionError:
-        raise CaptureError("no permission to read it") from None
-    except OSError as e:
-        raise CaptureError(f"can't read it ({e.strerror or e})") from None
-    except ValueError as e:
-        raise CaptureError(f"can't read it as a capture log ({e})") from None
-
-
-def classify(rec, classifier) -> dict:
-    """Windows, per-window predictions and segments for one recording, or
-    CaptureError when there is nothing to classify."""
-    if len(rec) == 0:
-        raise CaptureError("no motion readings in the log (empty, or not an ESP-IDF capture log)")
-    try:
-        w = prepare(rec, spec.LIVE_HOP_SAMPLES)
-    except ValueError as e:
-        raise CaptureError(f"can't prepare windows ({e})") from None
-    if len(w.X) == 0:
-        why = (f"too short for one {spec.WINDOW_MS // 1000} s window after trimming {spec.TRIM_S} s "
-               f"at each end ({w.n_samples} samples of {spec.WINDOW_SAMPLES} needed)")
-        if w.dropped:
-            why = f"no complete {spec.WINDOW_MS // 1000} s window ({w.dropped} touched a gap)"
-        raise CaptureError(why)
-    preds = classifier.predict(w.X)
-    t0 = int(rec.ts_ms[0])
-    rows = [(int(end) - spec.WINDOW_MS - t0, int(end) - t0, label, conf)
-            for end, (label, conf) in zip(w.end_ts, preds)]
-    return {"windows": w, "rows": rows, "segments": merge_segments([r[:3] for r in rows]),
-            "counts": collections.Counter(label for _, _, label, _ in rows)}
-
-
 def report_one(name: str, rec, classifier, out) -> dict:
     """Print one capture's windows, segments and counts. Returns the
     classify() result; raises CaptureError."""
-    classes, label_map, _ = _model_info(classifier)
+    classes, label_map, _ = model_info(classifier)
     target = label_map.get(rec.label) if rec.label else None
     shown = rec.label or "none"
     if rec.label:
         shown += f" → {target}" if target else " (not a model class)"
     print(f"== {name}  (label: {shown})", file=out)
-    r = classify(rec, classifier)
-    w, n = r["windows"], len(r["rows"])
-    print(f"windows: {n} (dropped next to gaps: {w.dropped})", file=out)
+    a = analyze(rec, classifier)
+    n = len(a.rows)
+    print(f"windows: {n} (dropped next to gaps: {a.dropped})", file=out)
     print("per window (start–end, class, confidence):", file=out)
-    for start, end, label, conf in r["rows"]:
+    for start, end, label, conf in a.rows:
         print(f"  {fmt_time(start)}–{fmt_time(end)}  {label}  {conf:.3f}", file=out)
     print("segments:", file=out)
-    for start, end, label, k in r["segments"]:
+    for start, end, label, k in a.segments:
         print(f"  {label} {fmt_time(start)}–{fmt_time(end)} ({k} window{'s' if k != 1 else ''})", file=out)
     print("counts:", file=out)
     for c in classes:
-        print(f"  {c}: {r['counts'].get(c, 0)}/{n} ({_pct(r['counts'].get(c, 0), n)})", file=out)
-    print(f"mean top probability: {sum(p for *_, p in r['rows']) / n:.3f}", file=out)
-    clip = rec.meta["clipping"]
-    print(f"EOL rows: {rec.meta['eol_rows']} (segments: {rec.meta['segments']})", file=out)
-    axes = ", ".join(f"{a} {clip['per_axis'][a]}" for a in spec.CHANNELS)
+        print(f"  {c}: {a.counts.get(c, 0)}/{n} ({_pct(a.counts.get(c, 0), n)})", file=out)
+    print(f"mean top probability: {a.mean_confidence:.3f}", file=out)
+    clip = a.clipping
+    print(f"EOL rows: {a.eol_rows} (segments: {rec.meta['segments']})", file=out)
+    axes = ", ".join(f"{ax} {clip['per_axis'][ax]}" for ax in spec.CHANNELS)
     print(f"clipping (raw readings within {spec.CLIP_MARGIN_COUNTS} counts of the limits): {axes}; "
           f"rows with any clipped axis {clip['rows_any']}/{clip['rows']} "
           f"({100 * clip['fraction_rows']:.2f}%)" + (" WARNING" if clip["warn"] else ""), file=out)
-    return r
+    return {"windows": a.windows, "rows": a.rows, "segments": a.segments, "counts": a.counts}
 
 
 def summary_line(name: str, label: str | None, result: dict | None, error: str | None,
@@ -205,17 +138,18 @@ def main(argv=None, classifier=None, out=None) -> int:
         except (ModelMetadataError, ValueError, OSError) as e:
             print(f"error: can't load the model: {e}", file=out)
             return 1
-    classes, label_map, transform = _model_info(classifier)
+    classes, label_map, transform = model_info(classifier)
     print(f"model: {classifier.model_version}  input transform: {transform}  "
           f"classes: {', '.join(classes)}", file=out)
 
     if manifest is not None:
         try:
-            entries = load_manifest(manifest, args.repo_root)
+            entries = load_manifest(manifest, args.repo_root, include_unlabeled=True)
         except (ManifestError, OSError, ValueError) as e:
             print(f"error: can't read the manifest {manifest}: {e}", file=out)
             return 1
-        items = [(e.path, e.label, lambda e=e: load_recording(e, args.repo_root)) for e in entries]
+        items = [(e.path, None if e.label == UNLABELED else e.label,
+                  lambda e=e: load_recording(e, args.repo_root)) for e in entries]
     else:
         target = Path(args.target)
         items = [(str(target), args.label,
@@ -226,7 +160,7 @@ def main(argv=None, classifier=None, out=None) -> int:
     for name, label, load in items:
         result = error = None
         try:
-            rec = _read_capture(load)
+            rec = read_capture(load)
             label = rec.label or label
             result = report_one(name, rec, classifier, out)
         except CaptureError as e:

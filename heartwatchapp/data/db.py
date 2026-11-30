@@ -22,6 +22,7 @@ from __future__ import annotations
 import contextlib
 import csv
 import os
+import re
 import sqlite3
 import time
 from collections.abc import Mapping
@@ -187,6 +188,71 @@ def insert_prediction(
     model_version: str,
 ) -> None:
     _insert_prediction_rows(conn, [(session_id, ts, predicted, confidence, model_version)])
+
+
+# --- capture import (handoff 15) ----------------------------------------
+
+# sessions.device_id of a session made by ml/capture_import.py; its notes are
+# "capture <repo-relative path> sha256:<hex>".
+IMPORT_DEVICE_ID = "capture-import"
+_IMPORT_NOTES_RE = re.compile(r"^capture (.+) sha256:([0-9a-f]{64})$")
+
+
+def import_session(
+    conn: sqlite3.Connection,
+    *,
+    label: str | None,
+    accel_scale: float,
+    gyro_scale: float,
+    started_at: int,
+    ended_at: int,
+    notes: str,
+    imu_rows: list[tuple],
+    hr_rows: list[tuple],
+    pred_rows: list[tuple],
+) -> int:
+    """One imported capture as a finished session: the session row, its IMU
+    samples [(ts, ax..gz) raw counts], HR [(ts, bpm, confidence)] and
+    predictions [(ts, predicted, confidence, model_version)]. The caller
+    runs this inside ONE transaction (the writer's IMPORT_SESSION job), so
+    a failure anywhere leaves no part of the session behind."""
+    session_id = start_session(conn, IMPORT_DEVICE_ID, label, accel_scale, gyro_scale, started_at)
+    conn.execute("UPDATE sessions SET notes = ? WHERE id = ?", (notes, session_id))
+    insert_imu_batch(conn, session_id, imu_rows)
+    insert_hr_batch(conn, session_id, hr_rows)
+    _insert_prediction_rows(conn, [(session_id, *r) for r in pred_rows])
+    end_session(conn, session_id, ended_at)
+    return session_id
+
+
+def list_imported_sessions(path: str | Path | None = None, limit: int = 200) -> list[dict]:
+    """Sessions made by the capture import, newest first, for the Import &
+    review view. Each dict: id, started_at, ended_at, label, notes,
+    capture_path and sha256 (from the notes; None if they were edited),
+    sample_count, hr_count, prediction_count."""
+    query = """
+        SELECT s.id, s.started_at, s.ended_at, s.label, s.notes,
+               (SELECT COUNT(*) FROM imu_samples i WHERE i.session_id = s.id) AS sample_count,
+               (SELECT COUNT(*) FROM hr_samples h WHERE h.session_id = s.id) AS hr_count,
+               (SELECT COUNT(*) FROM predictions p WHERE p.session_id = s.id) AS prediction_count
+        FROM sessions s
+        WHERE s.device_id = ?
+        ORDER BY s.started_at DESC, s.id DESC
+        LIMIT ?
+    """
+    with contextlib.closing(_connect(path)) as conn:
+        rows = conn.execute(query, (IMPORT_DEVICE_ID, limit)).fetchall()
+    out = []
+    for r in rows:
+        m = _IMPORT_NOTES_RE.match(r["notes"] or "")
+        out.append({
+            "id": r["id"], "started_at": r["started_at"], "ended_at": r["ended_at"],
+            "label": r["label"], "notes": r["notes"],
+            "capture_path": m[1] if m else None, "sha256": m[2] if m else None,
+            "sample_count": r["sample_count"], "hr_count": r["hr_count"],
+            "prediction_count": r["prediction_count"],
+        })
+    return out
 
 
 # Appended to the notes of a session closed by close_orphan_sessions().

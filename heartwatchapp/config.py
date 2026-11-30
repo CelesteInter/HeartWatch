@@ -14,6 +14,10 @@ a plain dict instead of touching os.environ.
   question; see ask_mode() below.
 - HEARTWATCH_ASK_DEV -- the bar's developer tools (who answered, a local
   question log); see ask_dev() below.
+- HEARTWATCH_CAPTURES_DIR -- where imported capture files and their
+  imports.csv go; see captures_dir() below.
+- HEARTWATCH_MANIFEST_PATH -- the tracked capture manifest an import
+  checks for duplicates (never written); see manifest_path() below.
 
 Nothing here imports the rest of the app, so scripts can read these names
 before anything else (in particular data/db.py, which fixes the database
@@ -25,6 +29,7 @@ from __future__ import annotations
 import logging
 import os
 from collections.abc import Mapping
+from pathlib import Path
 
 # Set this environment variable to run the whole app against a different
 # database file (e.g. a throwaway copy -- see scripts/demo_session.py).
@@ -132,3 +137,42 @@ def ask_dev(environ: Mapping[str, str] = os.environ) -> bool:
         logger.warning("%s=%r isn't one of %s; leaving it off", ASK_DEV_ENV_VAR, raw,
                        ", ".join(ASK_DEV_ON))
     return False
+
+
+# --- capture import (handoff 15) -------------------------------------------
+
+# The repo root (heartwatchapp/ is one level down). Computed here, not
+# imported, so this module still imports nothing from the app.
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
+# Where imported capture files go, and their manifest (<dir>/imports.csv).
+# Must be inside the repo: manifest paths are repo-relative.
+CAPTURES_DIR_ENV_VAR = "HEARTWATCH_CAPTURES_DIR"
+DEFAULT_CAPTURES_DIR = Path("HeartWatch") / "test" / "captures"
+
+# The tracked capture manifest. An import only reads it (to refuse a file
+# that's already in it); tests point this at a temp copy.
+MANIFEST_PATH_ENV_VAR = "HEARTWATCH_MANIFEST_PATH"
+DEFAULT_MANIFEST_PATH = Path(__file__).resolve().parent / "ml" / "captures.csv"
+
+
+def captures_dir(environ: Mapping[str, str] = os.environ, repo_root: Path = REPO_ROOT) -> Path:
+    """The captures folder: HEARTWATCH_CAPTURES_DIR if set (a relative path
+    is taken from the repo root), else HeartWatch/test/captures/. A folder
+    outside the repo is a ValueError -- its files couldn't be named by
+    repo-relative manifest paths. Read each time it's called."""
+    root = Path(repo_root).resolve()
+    raw = (environ.get(CAPTURES_DIR_ENV_VAR) or "").strip()
+    path = Path(raw).expanduser() if raw else DEFAULT_CAPTURES_DIR
+    path = (path if path.is_absolute() else root / path).resolve()
+    if path != root and root not in path.parents:
+        raise ValueError(f"{CAPTURES_DIR_ENV_VAR}={raw!r} is outside the repo ({root}); "
+                         "captures must live inside it")
+    return path
+
+
+def manifest_path(environ: Mapping[str, str] = os.environ) -> Path:
+    """The tracked manifest: HEARTWATCH_MANIFEST_PATH if set, else
+    heartwatchapp/ml/captures.csv."""
+    raw = (environ.get(MANIFEST_PATH_ENV_VAR) or "").strip()
+    return Path(raw).expanduser().resolve() if raw else DEFAULT_MANIFEST_PATH

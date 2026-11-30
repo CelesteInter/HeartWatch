@@ -63,6 +63,9 @@ FLUSH_MAX_SECONDS = 1.0
 _QUEUE_POLL_SECONDS = 0.2
 # How long a control operation waits for the writer thread by default.
 SYNC_TIMEOUT_S = 5.0
+# An imported capture is one big transaction (BobbyWalking.txt: ~37k IMU
+# rows); give it more room than an ordinary control operation.
+IMPORT_TIMEOUT_S = 60.0
 # The quit path's limit for end_session and stop() each, so quitting
 # while recording takes at most about 4 s even if the writer is stuck.
 QUIT_TIMEOUT_S = 2.0
@@ -96,6 +99,7 @@ class _Kind(Enum):
     DELETE_SESSION = auto()
     CLOSE_ORPHANS = auto()
     SEED_DEMO = auto()
+    IMPORT_SESSION = auto()
     FLUSH = auto()
     STOP = auto()
 
@@ -237,6 +241,29 @@ class DatabaseWriter:
         pred_rows = seed_gen.generate_prediction_rows(started_at, duration_s, label)
         payload = (label, started_at, ended_at, imu_rows, hr_rows, pred_rows)
         return self._submit_sync(_Kind.SEED_DEMO, payload)
+
+    def import_session(
+        self,
+        *,
+        label: str | None,
+        accel_scale: float,
+        gyro_scale: float,
+        started_at: int,
+        ended_at: int,
+        notes: str,
+        imu_rows: list[tuple],
+        hr_rows: list[tuple],
+        pred_rows: list[tuple],
+        timeout: float = IMPORT_TIMEOUT_S,
+    ) -> int:
+        """Writes one imported capture (ml/capture_import.py) as a finished
+        session -- session row, raw-count IMU samples, HR and predictions --
+        as ONE control job in ONE transaction, copied from seed_demo_session:
+        if any insert fails, none of it is kept. Returns the session id."""
+        payload = dict(label=label, accel_scale=accel_scale, gyro_scale=gyro_scale,
+                       started_at=started_at, ended_at=ended_at, notes=notes,
+                       imu_rows=imu_rows, hr_rows=hr_rows, pred_rows=pred_rows)
+        return self._submit_sync(_Kind.IMPORT_SESSION, payload, timeout=timeout)
 
     def flush_and_wait(self) -> None:
         """Blocks until every batch queued before this call has been committed.
@@ -399,6 +426,9 @@ class DatabaseWriter:
                         ],
                     )
                     db_ops.end_session(conn, result, ended_at)
+            elif job.kind is _Kind.IMPORT_SESSION:
+                with conn:   # one transaction: all of the session or none of it
+                    result = db_ops.import_session(conn, **job.payload)
             elif job.kind is _Kind.FLUSH:
                 result = None
             else:  # pragma: no cover - defensive
