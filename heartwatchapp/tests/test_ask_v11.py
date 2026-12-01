@@ -172,7 +172,7 @@ class EvidenceTests(PipelineCase):
                           FakeModel(form("time_in_activity", "Running", "today")))
         self.assertEqual(answer.outcome, "needs_activity")
         self.assertEqual(answer.parse.dropped, ("activity Running",))
-        self.assertEqual([o.label for o in answer.suggestions], list(vocab.ACTIVITIES))
+        self.assertEqual([o.label for o in answer.suggestions], list(vocab.CLARIFY_ACTIVITIES))
         self.assertIsNone(answer.result)
 
     def test_a_synonym_backs_its_activity(self) -> None:

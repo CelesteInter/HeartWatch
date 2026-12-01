@@ -71,6 +71,9 @@ logger = logging.getLogger("heartwatch.llm")
 
 OUTCOME_QUERY = "query"
 OUTCOME_SESSION_SUMMARY = "session_summary"
+# Added to a stand/sit answer of 0 when the same sessions have Still time:
+# the v2 model doesn't tell standing and sitting apart.
+STILL_NOTE = "The activity model shows standing and sitting as Still."
 OUTCOME_ACTIVITY_BREAKDOWN = "activity_breakdown"
 OUTCOME_MEDICAL = "medical"
 OUTCOME_UNSUPPORTED = "unsupported"
@@ -193,6 +196,18 @@ def _breakdown(range_name: str | None, session_id: int | None, conn_or_path: Con
                                       tz=tz)
 
 
+def _still_explains_zero(request: MetricRequest, result: MetricResult, conn_or_path: ConnOrPath,
+                         now: datetime.datetime | None) -> bool:
+    """True for "no time standing/sitting" over sessions that do have Still
+    time (the v2 model's label for both)."""
+    if request.metric != "time_in_activity" or request.activity not in ("Standing", "Sitting"):
+        return False
+    if result.empty or result.value != 0:
+        return False
+    breakdown = _breakdown(request.range, request.session_id, conn_or_path, now)
+    return any(label == "Still" for label, _ in breakdown.items)
+
+
 def _db_path(conn_or_path: ConnOrPath) -> Path:
     """A file path for code that only takes one (stats.compute_session_stats)."""
     if isinstance(conn_or_path, sqlite3.Connection):
@@ -297,8 +312,11 @@ def _answer_parse(parse: ParseResult, conn_or_path: ConnOrPath,
     started = time.perf_counter()
     result = _run(request, conn_or_path, now)
     timings = {**timings, "run": _ms(started)}
+    text = answers.reply_text(request, result)
+    if _still_explains_zero(request, result, conn_or_path, now):
+        text = f"{text} {STILL_NOTE}"
     return Answer(
-        answers.reply_text(request, result),
+        text,
         answers.with_corrections(
             answers.understood_line(request, normalized.range_defaulted), parse.corrections
         ),

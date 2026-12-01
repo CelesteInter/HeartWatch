@@ -43,6 +43,7 @@ import datetime
 import os
 import re
 import shutil
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -65,6 +66,10 @@ HR_RE = re.compile(r"^E \((\d+)\) heartrate: (?:\([^)]*\) )?Heart rate:\s*(\d+(?
 
 class CaptureImportError(CaptureError):
     """An import refused or undone, with a one-line reason."""
+
+
+class ImportCancelled(Exception):
+    """Raised by a before_commit callback to stop an import before anything is written."""
 
 
 @dataclass(frozen=True)
@@ -214,12 +219,15 @@ def _write_rows(path: Path, header: list[str], rows: list[dict]) -> None:
 
 def import_capture(source: str | Path, request: ImportRequest, *, classifier, writer,
                    repo_root: str | Path = config.REPO_ROOT, captures_dir: str | Path | None = None,
-                   tracked_manifest: str | Path | None = None) -> ImportResult:
+                   tracked_manifest: str | Path | None = None,
+                   before_commit: Callable[[], None] | None = None) -> ImportResult:
     """Analyze one capture log and keep it (see the module docstring).
     `writer` is the app's DatabaseWriter (tests: one on a scratch DB).
     `captures_dir` defaults to config.captures_dir(), `tracked_manifest` to
     config.manifest_path(). Raises CaptureError (one line) and keeps
-    nothing if anything fails."""
+    nothing if anything fails. `before_commit` is called after steps i-ii,
+    just before the first write (step iii); it may raise ImportCancelled
+    (the view's Cancel), which leaves nothing to undo."""
     root = Path(repo_root).resolve()
     source = Path(source)
     _validate(request)
@@ -277,6 +285,8 @@ def import_capture(source: str | Path, request: ImportRequest, *, classifier, wr
                     and not p.exists()]
     tmp_copy = dest.with_name(dest.name + _TMP_SUFFIX)
     tmp_manifest = imports.with_name(imports.name + _TMP_SUFFIX)
+    if before_commit is not None:
+        before_commit()                         # last chance to cancel; nothing written yet
     copied = False
     session_id = None
     step = "copying the file"

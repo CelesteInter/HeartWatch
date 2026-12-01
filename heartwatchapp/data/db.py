@@ -225,6 +225,23 @@ def import_session(
     return session_id
 
 
+def get_session_predictions(session_id: int, path: str | Path | None = None
+                            ) -> tuple[dict | None, list[tuple]]:
+    """One session's row (id, started_at, ended_at, label, notes) and its
+    predictions [(ts, predicted, confidence, model_version)] in time order,
+    for reviewing an import again without the model. (None, []) if there's
+    no such session."""
+    with contextlib.closing(_connect(path)) as conn:
+        s = conn.execute("SELECT id, started_at, ended_at, label, notes FROM sessions WHERE id = ?",
+                         (session_id,)).fetchone()
+        if s is None:
+            return None, []
+        preds = conn.execute(
+            "SELECT ts, predicted, confidence, model_version FROM predictions "
+            "WHERE session_id = ? ORDER BY ts, rowid", (session_id,)).fetchall()
+    return dict(s), [tuple(p) for p in preds]
+
+
 def list_imported_sessions(path: str | Path | None = None, limit: int = 200) -> list[dict]:
     """Sessions made by the capture import, newest first, for the Import &
     review view. Each dict: id, started_at, ended_at, label, notes,

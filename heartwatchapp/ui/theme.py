@@ -21,6 +21,7 @@ LIGHT = {
     "success": "#1f9d57",     # green -> normal activity / walking / peak HR
     "warning": "#d9902b",     # amber -> gyroscope / standing / moderate
     "danger": "#e0484d",      # red   -> heart rate line / running / danger
+    "still": "#7c5cc4",       # violet -> the v2 model's Still (sitting or standing)
     "accent_soft": "#e6efff",
     "success_soft": "#e2f4ea",
     "warning_soft": "#f7ecd9",
@@ -38,6 +39,7 @@ DARK = {
     "success": "#37c082",
     "warning": "#efab4c",
     "danger": "#ff5c60",
+    "still": "#a48bf0",
     "accent_soft": "#1c2b47",
     "success_soft": "#173a2c",
     "warning_soft": "#3a2e1a",
@@ -47,6 +49,15 @@ DARK = {
 FONT_FAMILY = (
     '"SF Pro Text", "Inter", "Segoe UI", "Helvetica Neue", Arial, sans-serif'
 )
+
+# How an activity label is shown where a longer name helps. The v2 model's
+# Still covers both Sitting and Standing; the stored label stays "Still".
+ACTIVITY_DISPLAY_NAMES = {"Still": "Still (sitting or standing)"}
+
+
+def display_name(activity: str) -> str:
+    return ACTIVITY_DISPLAY_NAMES.get(activity, activity)
+
 
 RADIUS_CARD = 12
 RADIUS_CONTROL = 8
@@ -75,6 +86,7 @@ class Theme:
             "Walking": self.c("success"),
             "Standing": self.c("warning"),
             "Running": self.c("danger"),
+            "Still": self.c("still"),   # the v2 model's class; never remapped
         }.get(activity, self.c("text_muted"))
 
     # -- global QSS -------------------------------------------------------

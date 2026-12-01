@@ -36,7 +36,9 @@ def token_jaccard(a: str, b: str) -> float:
 class SingleSourceTests(unittest.TestCase):
     def test_vocab_is_the_query_layer_and_the_classifier(self) -> None:
         self.assertEqual(vocab.METRICS, tuple(queries.METRIC_UNITS))
-        self.assertEqual(vocab.ACTIVITIES, tuple(CLASSES))
+        # The manifest classes plus the v2 model's Still (handoff 15), from the query layer.
+        self.assertEqual(vocab.ACTIVITIES, tuple(queries.ASK_ACTIVITIES))
+        self.assertEqual(vocab.ACTIVITIES[:len(CLASSES)], tuple(CLASSES))
         self.assertIs(vocab.RANGES, queries.RANGE_NAMES)
         self.assertIn(vocab.DEFAULT_RANGE, vocab.RANGES)
 

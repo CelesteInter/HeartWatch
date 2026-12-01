@@ -16,11 +16,13 @@ from __future__ import annotations
 
 import re
 
-from ..data.queries import LATEST_SESSION, METRIC_UNITS, RANGE_NAMES
-from ..ml.inference import CLASSES
+from ..data.queries import ASK_ACTIVITIES, LATEST_SESSION, METRIC_UNITS, RANGE_NAMES
 
 METRICS = tuple(METRIC_UNITS)
-ACTIVITIES = tuple(CLASSES)
+ACTIVITIES = tuple(ASK_ACTIVITIES)   # the manifest classes + the v2 model's Still
+# The "Which activity?" reply and its buttons offer the four manifest
+# activities only (at most four buttons); Still can still be asked for by name.
+CLARIFY_ACTIVITIES = tuple(a for a in ASK_ACTIVITIES if a in ("Sitting", "Walking", "Standing", "Running"))
 RANGES = RANGE_NAMES
 # Used when a question names no time period -- the same as the Dashboard.
 DEFAULT_RANGE = "last_7_days"
@@ -30,6 +32,8 @@ ACTIVITY_SYNONYMS: dict[str, tuple[str, ...]] = {
     "Walking": ("walk", "walks", "walking", "walked", "stroll", "strolls", "strolling", "strolled"),
     "Standing": ("stand", "stands", "standing", "stood"),
     "Running": ("run", "runs", "running", "ran", "jog", "jogs", "jogging", "jogged"),
+    # Not "resting": it clashes with resting heart rate.
+    "Still": ("still", "stationary", "not moving"),
 }
 
 # Words that name heart rate itself. avg_hr and peak_hr need one of these

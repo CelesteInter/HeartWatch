@@ -59,6 +59,12 @@ METRIC_UNITS = {
 # Metrics that can be narrowed to one activity. A session or its total
 # length isn't a single activity, so session_count and total_time can't.
 ACTIVITY_METRICS = frozenset({"avg_hr", "peak_hr", "time_in_activity"})
+# Activities a question may name: the manifest classes, plus "Still" -- the
+# v2 model's class for Sitting and Standing, which imported sessions store
+# as it is. A fixed list on purpose: whether a question is valid must not
+# depend on which model file happens to be installed.
+MODEL_ONLY_ACTIVITIES = ("Still",)
+ASK_ACTIVITIES = (*CLASSES, *MODEL_ONLY_ACTIVITIES)
 
 # Calendar-day ranges: name -> how many calendar days, counting today.
 _CALENDAR_DAY_RANGES = {"today": 1, "last_7_days": 7, "last_30_days": 30}
@@ -176,7 +182,7 @@ class MetricRequest:
     Give either a range name or a session id, not both."""
 
     metric: str            # one of METRIC_UNITS
-    activity: str | None   # one of ml.inference.CLASSES, or None for all activities
+    activity: str | None   # one of ASK_ACTIVITIES, or None for all activities
     range: str | None      # one of RANGE_NAMES; None when session_id is given
     session_id: int | None = None
 
@@ -188,10 +194,10 @@ class MetricRequest:
                 f"Unknown metric {self.metric!r}. Choose one of: {', '.join(METRIC_UNITS)}."
             )
         if self.activity is not None:
-            if self.activity not in CLASSES:
+            if self.activity not in ASK_ACTIVITIES:
                 raise ValueError(
                     f"Unknown activity {self.activity!r}. Choose one of: "
-                    f"{', '.join(CLASSES)}, or none for all activities."
+                    f"{', '.join(ASK_ACTIVITIES)}, or none for all activities."
                 )
             if self.metric not in ACTIVITY_METRICS:
                 raise ValueError(

@@ -61,6 +61,8 @@ def metric_question(metric: str, activity: str | None, range_name: str | None) -
     if metric == "time_in_activity":
         if activity is None:
             return f"what did I do{when}"
+        if activity == "Still":
+            return f"how long was I still{when}"
         return f"how long did I {ACTIVITY_VERBS[activity]}{when}"
     if metric == "session_count":
         if range_name == LATEST_SESSION:
@@ -125,7 +127,7 @@ def for_no_data(request: MetricRequest) -> tuple[Option, ...]:
     return _options([*questions, "tell me about my last session"])
 
 
-def which_activity(range_name: str | None, activities: Sequence[str] = vocab.ACTIVITIES
+def which_activity(range_name: str | None, activities: Sequence[str] = vocab.CLARIFY_ACTIVITIES
                    ) -> tuple[Option, ...]:
     """The "Which activity?" buttons: the time-in-activity question again,
     once per activity, labelled with the activity."""

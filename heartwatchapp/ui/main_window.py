@@ -29,6 +29,7 @@ from ..sources.base import DataSource
 from ..sources.dummy import DummySource
 from .ai_bar import AiBar
 from .dashboard import DashboardView
+from .import_view import ImportView
 from .live_monitor import LiveMonitorView
 from .ml_view import MlView
 from .sessions import SessionsView
@@ -42,6 +43,7 @@ SECTION_META = [
     ("Live Monitor", "Streaming from MAX30101 · MPU-9250"),
     ("Sessions", "Past recorded sessions"),
     ("ML / Activity", "Model status and training pipeline"),
+    ("Import & review", "Import a saved watch log and review what the model saw"),
     ("Settings", "Pairing, streaming, data export"),
 ]
 
@@ -141,13 +143,16 @@ class HeartWatchApp(QMainWindow):
         self.live = LiveMonitorView(self.theme, self.recording)
         self.sessions = SessionsView(self.theme, self.llm_worker)
         self.ml = MlView(self.theme)
+        self.importer = ImportView(self.theme, self.writer)
+        self.importer.data_changed.connect(self._on_data_changed)
         self.settings = SettingsView(
             self.theme, self.writer, recording_session_id=lambda: self.recording.session_id
         )
         self.settings.theme_toggled.connect(self._toggle_theme)
         self.settings.data_changed.connect(self._on_data_changed)
 
-        for view in (self.dashboard, self.live, self.sessions, self.ml, self.settings):
+        for view in (self.dashboard, self.live, self.sessions, self.ml, self.importer,
+                     self.settings):
             self.stack.addWidget(self._pad(view))
 
     def _on_health_checked(self, status) -> None:

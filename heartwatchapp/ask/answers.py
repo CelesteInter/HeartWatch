@@ -77,7 +77,7 @@ def _or_list(words: list[str]) -> str:
 def needs_activity_reply() -> str:
     """"Which activity do you mean: sitting, walking, standing or running?"
     -- built from the classifier's own labels."""
-    return f"Which activity do you mean: {_or_list([a.lower() for a in vocab.ACTIVITIES])}?"
+    return f"Which activity do you mean: {_or_list([a.lower() for a in vocab.CLARIFY_ACTIVITIES])}?"
 
 
 def clarify_reply(labels: list[str]) -> str:
@@ -128,7 +128,8 @@ BREAKDOWN_LEADS = {
     LATEST_SESSION: "In your latest session",
 }
 # "You walked for ...": each activity's past tense.
-ACTIVITY_PAST = {"Sitting": "sat", "Walking": "walked", "Standing": "stood", "Running": "ran"}
+ACTIVITY_PAST = {"Sitting": "sat", "Walking": "walked", "Standing": "stood", "Running": "ran",
+                 "Still": "were still"}
 
 
 def _plural(n: int, word: str) -> str:

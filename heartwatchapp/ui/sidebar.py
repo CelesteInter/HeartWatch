@@ -21,6 +21,7 @@ SECTIONS = [
     ("activity", "Live Monitor"),
     ("history", "Sessions"),
     ("brain", "ML / Activity"),
+    ("upload", "Import & review"),
     ("settings", "Settings"),
 ]
 
@@ -53,6 +54,11 @@ def _icon(name: str, color: str) -> QIcon:
         p.drawEllipse(3, 4, 8, 16)
         p.drawEllipse(13, 4, 8, 16)
         p.drawLine(12, 4, 12, 20)
+    elif name == "upload":
+        # an arrow going up into a tray
+        p.drawLine(12, 3, 12, 15)
+        p.drawPolyline(_pts([(7, 8), (12, 3), (17, 8)]))
+        p.drawPolyline(_pts([(2, 14), (2, 21), (22, 21), (22, 14)]))
     elif name == "settings":
         p.drawEllipse(8, 8, 8, 8)
         for ang in range(0, 360, 45):

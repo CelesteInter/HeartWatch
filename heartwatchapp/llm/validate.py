@@ -235,6 +235,19 @@ def validate_summary(text: str, stats: dict) -> ValidationResult:
     return ValidationResult(True, text)
 
 
+# "still" is also an everyday adverb ("your heart rate was still steady",
+# "Still, ..."). It names the v2 model's Still activity only where the
+# state reading is the natural one: followed by "for"/"during", a number,
+# or the end of the clause (". ; : ! ?" or end of text) -- "you were still
+# for 9 minutes", "Time Still: 2 minutes", "9 minutes spent still.".
+# Known gap: "still and walking" isn't counted as naming Still.
+_STILL_AS_LABEL = r"still(?=\s+(?:for|during)\b|\s+\d|\s*(?:[.;:!?]|$))"
+
+
+def _label_pattern(label_lower: str) -> str:
+    return _STILL_AS_LABEL if label_lower == "still" else re.escape(label_lower)
+
+
 def _check_label_pairing(text: str, stats: dict) -> str | None:
     """Check D. Goes sentence by sentence and returns a short description
     of the first problem, or None if there isn't one. For each sentence
@@ -266,7 +279,7 @@ def _check_label_pairing(text: str, stats: dict) -> str | None:
 
     known = {label.lower(): label for label in [*CLASSES, *activity_lines]}
     label_re = re.compile(
-        r"\b(" + "|".join(re.escape(label) for label in known) + r")\b", re.IGNORECASE
+        r"\b(" + "|".join(_label_pattern(label) for label in known) + r")\b", re.IGNORECASE
     )
 
     for sentence in _SENTENCE_SPLIT_RE.split(text):
