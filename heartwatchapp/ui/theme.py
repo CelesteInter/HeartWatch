@@ -62,6 +62,16 @@ def display_name(activity: str) -> str:
 RADIUS_CARD = 12
 RADIUS_CONTROL = 8
 PAD_CONTENT = 20
+SCROLLBAR_SIZE = 10      # px, track thickness
+SCROLLBAR_HANDLE_MIN = 24  # px, shortest handle
+
+
+def rgba(hex_color: str, alpha: float) -> str:
+    """A token color at partial opacity, as QSS rgba(): lets a token be
+    toned down without adding a new color."""
+    h = hex_color.lstrip("#")
+    r, g, b = (int(h[i:i + 2], 16) for i in (0, 2, 4))
+    return f"rgba({r}, {g}, {b}, {round(alpha * 255)})"
 
 
 class Theme:
@@ -219,4 +229,68 @@ class Theme:
             border-radius: {RADIUS_CONTROL}px;
             padding: 4px 8px;
         }}
+        QComboBox:focus {{ border: 1px solid {t['accent']}; }}
+        QComboBox:disabled {{ color: {t['text_muted']}; }}
+        QComboBox QAbstractItemView {{
+            background: {t['surface_1']};
+            color: {t['text']};
+            border: 1px solid {t['border']};
+            selection-background-color: {t['accent_soft']};
+            selection-color: {t['text']};
+            border-radius: 0;
+            padding: 0;
+        }}
+
+        /* --- Text inputs and lists: without a background of their own they
+           keep Qt's white base, which hides the dark theme's light text.
+           (QLineEdit#AiInput above keeps its own look.) --- */
+        QLineEdit, QPlainTextEdit, QTextEdit, QAbstractSpinBox, QListView {{
+            background: {t['surface_2']};
+            color: {t['text']};
+            border: 1px solid {t['border']};
+            border-radius: {RADIUS_CONTROL}px;
+            selection-background-color: {t['accent_soft']};
+            selection-color: {t['text']};
+            placeholder-text-color: {t['text_muted']};
+        }}
+        QLineEdit, QAbstractSpinBox {{ padding: 4px 8px; }}
+        QPlainTextEdit, QTextEdit, QListView {{ padding: 4px; }}
+        QLineEdit:focus, QPlainTextEdit:focus, QTextEdit:focus,
+        QAbstractSpinBox:focus, QListView:focus {{
+            border: 1px solid {t['accent']};
+        }}
+        QLineEdit:disabled, QPlainTextEdit:disabled, QTextEdit:disabled,
+        QAbstractSpinBox:disabled, QListView:disabled {{
+            color: {t['text_muted']};
+        }}
+
+        /* --- Scrollbars: slim, no arrows, a muted handle on a clear track,
+           the same in every scrolling widget (page, lists, the serial log). --- */
+        QScrollBar:vertical {{
+            background: transparent;
+            width: {SCROLLBAR_SIZE}px;
+            margin: 0;
+            border: none;
+        }}
+        QScrollBar:horizontal {{
+            background: transparent;
+            height: {SCROLLBAR_SIZE}px;
+            margin: 0;
+            border: none;
+        }}
+        QScrollBar::handle {{
+            background: {rgba(t['text_muted'], 0.45)};
+            border-radius: {SCROLLBAR_SIZE // 2 - 2}px;
+            margin: 2px;
+        }}
+        QScrollBar::handle:vertical {{ min-height: {SCROLLBAR_HANDLE_MIN}px; }}
+        QScrollBar::handle:horizontal {{ min-width: {SCROLLBAR_HANDLE_MIN}px; }}
+        QScrollBar::handle:hover, QScrollBar::handle:pressed {{
+            background: {rgba(t['text_muted'], 0.75)};
+        }}
+        QScrollBar::add-line, QScrollBar::sub-line {{
+            width: 0; height: 0; border: none; background: none;
+        }}
+        QScrollBar::add-page, QScrollBar::sub-page {{ background: none; }}
+        QAbstractScrollArea::corner {{ background: transparent; }}
         """

@@ -15,6 +15,10 @@ ollama==0.6.2
 numpy==2.4.6
 ai-edge-litert==2.3.0
 
+# USB serial capture from the watch (sources/serial_log_reader.py, the
+# capture panel on the Import & review page).
+pyserial==3.5
+
 # Not imported yet; installed for planned steps:
 #   step 6 — BLE stream from XIAO ESP32-S3
 bleak>=0.22

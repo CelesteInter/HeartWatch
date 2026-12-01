@@ -5,11 +5,14 @@ Layout: sidebar (64px) · [ topbar / QStackedWidget / AI bar ] on the right.
 The window owns the live data source and the RecordingController
 (recording/controller.py), not the Live Monitor view: toggling the theme
 rebuilds every view, and a recording in progress must carry on through
-that.
+that. The same goes for the serial capture panel (SerialCaptureWidget,
+shown on the Import & review page): its reader thread must survive a theme
+toggle, so the window creates it once and moves it into each rebuilt page.
 """
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable
 
 from PySide6.QtCore import QTimer
@@ -33,10 +36,14 @@ from .import_view import ImportView
 from .live_monitor import LiveMonitorView
 from .ml_view import MlView
 from .sessions import SessionsView
+from .serial_capture_widget import SerialCaptureWidget
 from .settings import SettingsView
 from .sidebar import Sidebar
 from .theme import PAD_CONTENT, Theme
 from .topbar import Topbar
+from .widgets import Card, heading, muted
+
+logger = logging.getLogger("heartwatch.serial")
 
 SECTION_META = [
     ("Dashboard", "Today's overview"),
@@ -122,6 +129,16 @@ class HeartWatchApp(QMainWindow):
         # deletion, so it re-lists sessions when a recording starts or stops.
         self.recording.state_changed.connect(self._on_recording_state_changed)
 
+        # USB serial capture: owned by the window (see the module docstring).
+        self.serial_capture = SerialCaptureWidget(parent=self)
+        # The theme's button styles: Capture is the main action (and Accent
+        # has a disabled look); Stop and Refresh are secondary.
+        self.serial_capture.button.setObjectName("AccentButton")
+        for b in (self.serial_capture.stop_button, self.serial_capture.refresh_button):
+            b.setObjectName("GhostButton")
+        self.serial_capture.capture_finished.connect(self._on_serial_capture_finished)
+        self.serial_lines: list[str] = []
+
         self._build_views()
         self._go_to_section(0)
         # The Live Monitor previews straight away; nothing is saved until Start.
@@ -133,6 +150,11 @@ class HeartWatchApp(QMainWindow):
         # is torn down; the controller (and any recording) carries on.
         if getattr(self, "live", None) is not None:
             self.live.detach()
+        # Take the serial panel out of its old page, which is about to be
+        # deleted. (deleteLater alone would spare it, since _import_page moves
+        # it into the new page first; this keeps it safe if that ever
+        # becomes an immediate delete.)
+        self.serial_capture.setParent(self)
 
         while self.stack.count():
             w = self.stack.widget(0)
@@ -151,9 +173,39 @@ class HeartWatchApp(QMainWindow):
         self.settings.theme_toggled.connect(self._toggle_theme)
         self.settings.data_changed.connect(self._on_data_changed)
 
-        for view in (self.dashboard, self.live, self.sessions, self.ml, self.importer,
-                     self.settings):
+        for view in (self.dashboard, self.live, self.sessions, self.ml,
+                     self._import_page(), self.settings):
             self.stack.addWidget(self._pad(view))
+
+    def _import_page(self) -> QWidget:
+        """Import & review: the serial capture card on top, then the import view."""
+        card = Card()
+        card.add(heading("Capture from the watch over USB"))
+        card.add(muted("Pick the watch's port, then Capture: reads its log dump until it "
+                       "goes quiet, or until you press Stop."))
+        card.add(self.serial_capture)
+        self.serial_capture.show()
+
+        page = QWidget()
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(16)
+        lay.addWidget(card)
+        lay.addWidget(self.importer)
+        return page
+
+    def _on_serial_capture_finished(self, lines: list) -> None:
+        """A serial capture ended with at least one line."""
+        self.serial_lines = list(lines)
+        logger.info("Serial capture finished: %d lines from %s",
+                    len(self.serial_lines), self.serial_capture.port)
+        # TODO(serial import): save these lines to the database. The existing
+        # import path (ml/capture_import.import_capture, the Import & review
+        # form) takes a FILE in the legacy "esp-idf-legacy" format plus the
+        # form's ranges, wearer, wrist and orientation. A serial capture is a
+        # PSRAM log dump ("I (...) esp: logN: ax: ..."), which only
+        # ml/recording.from_log_dump reads, and nothing imports that format
+        # into a session yet. Until one exists, the lines stay on the window.
 
     def _on_health_checked(self, status) -> None:
         self.topbar.set_ai_status(status.ready, status.message, status.daemon_reachable)
@@ -176,8 +228,17 @@ class HeartWatchApp(QMainWindow):
 
     def shutdown(self) -> None:
         """Called once, from app.aboutToQuit, before the writer thread stops:
-        a recording in progress is stopped and saved, then the source stops."""
+        a recording in progress is stopped and saved, then the source stops.
+        Then the serial panel is closed: a capture in progress is told to
+        stop and waited for (a fraction of a second)."""
         self.recording.shutdown()
+        self.serial_capture.close()
+
+    def closeEvent(self, event) -> None:
+        # Child widgets get no close event of their own; stop a serial
+        # capture here too (shutdown() does it again on quit, harmlessly).
+        self.serial_capture.close()
+        super().closeEvent(event)
 
     def _pad(self, view: QWidget) -> QWidget:
         wrap = QWidget()
