@@ -474,6 +474,18 @@ def activity_breakdown(
     )
 
 
+def _attach_mostly(conn: sqlite3.Connection, sessions: dict[int, "_Session"],
+                   device_ids: dict[int, str | None]) -> dict[int, str | None]:
+    """{id: the activity with the most predicted time} for imported sessions
+    (device_id db.IMPORT_DEVICE_ID) that have no label; None for the rest.
+    Shown as "Imported · mostly Walking" (ui/widgets.py's session_title())."""
+    wanted = {sid: s for sid, s in sessions.items()
+              if s.label is None and device_ids.get(sid) == db.IMPORT_DEVICE_ID}
+    _attach_rows(conn, wanted, with_predictions=True, with_hr=False)
+    return {sid: (stats.mostly_activity(s.predictions, s.started_at, s.end_ms)
+                  if sid in wanted else None) for sid, s in sessions.items()}
+
+
 def list_recent_sessions(
     n: int = 3,
     conn: sqlite3.Connection | None = None,
@@ -481,15 +493,18 @@ def list_recent_sessions(
 ) -> list[dict]:
     """The `n` newest finished sessions, newest first, for the Dashboard's
     "Recent sessions" list. Each dict has: id, started_at, ended_at,
-    duration_s, label, peak_bpm (None if the session has no HR samples)."""
+    duration_s, label, peak_bpm (None if the session has no HR samples),
+    device_id, and mostly (see _attach_mostly())."""
     with connection(conn, path) as c:
         rows = c.execute(
-            "SELECT id, started_at, ended_at, label FROM sessions "
+            "SELECT id, started_at, ended_at, label, device_id FROM sessions "
             "WHERE ended_at IS NOT NULL ORDER BY started_at DESC, id DESC LIMIT ?",
             (n,),
         ).fetchall()
         sessions = {r[0]: _Session(r[0], r[1], r[2], r[3]) for r in rows}
         _attach_rows(c, sessions, with_predictions=False)
+        device_ids = {r[0]: r[4] for r in rows}
+        mostly = _attach_mostly(c, sessions, device_ids)
     out = []
     for s in sessions.values():
         peak = stats.peak_hr(s.hr)
@@ -501,6 +516,8 @@ def list_recent_sessions(
                 "duration_s": stats.session_duration_s(s.started_at, s.end_ms),
                 "label": s.label,
                 "peak_bpm": peak[0] if peak is not None else None,
+                "device_id": device_ids[s.id],
+                "mostly": mostly[s.id],
             }
         )
     return out
@@ -522,7 +539,7 @@ def list_sessions(
     same here as on the Dashboard. `activity_filter` matches the session's
     own label. Each dict has: id, started_at, ended_at, duration_s,
     device_id, label, sample_count (IMU rows), avg_bpm, peak_bpm (both None
-    if the session has no HR samples)."""
+    if the session has no HR samples), mostly (see _attach_mostly())."""
     now_ms = _now_ms() if now_ms is None else now_ms
     start_ms, end_ms = resolve_range(range_name, now_ms, tz)
     with connection(conn, path) as c:
@@ -538,6 +555,7 @@ def list_sessions(
             r[0]: _Session(r[0], r[1], r[2] if r[2] is not None else now_ms, r[4]) for r in rows
         }
         _attach_rows(c, sessions, with_predictions=False)
+        mostly = _attach_mostly(c, sessions, {r[0]: r[3] for r in rows})
     out = []
     for r in rows:
         s = sessions[r[0]]
@@ -553,6 +571,7 @@ def list_sessions(
                 "sample_count": r[5],
                 "avg_bpm": stats.average_hr(s.hr),
                 "peak_bpm": peak[0] if peak is not None else None,
+                "mostly": mostly[s.id],
             }
         )
     return out

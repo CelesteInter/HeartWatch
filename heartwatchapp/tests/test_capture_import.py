@@ -313,12 +313,16 @@ class ImportHappyPathTest(ImportBase):
         self.assertEqual([p[1] for p in preds], ["Still", "Walking"] * 4)
         self.assertEqual([p[0] for p in preds], [started + end for _, end, _, _ in res.analysis.rows])
 
-        # Heart rate: N > 0 kept with the same time mapping; 0 BPM dropped and counted.
+        # Heart rate: N > 0 kept with the same time mapping; 0 BPM dropped and
+        # counted; at most one sample a second (Phase C: the median of that
+        # second's readings), at the start of each second of the log.
         hr = self.sql("SELECT ts, bpm FROM hr_samples ORDER BY ts")
         self.assertEqual(res.hr_zero_dropped, 100 + 1)              # every 3rd row + the EOL line
-        self.assertEqual(len(hr), 600 - 100)
-        self.assertEqual(hr[0], (started, 72))
-        self.assertEqual({b for _, b in hr}, {72, 74, 80})
+        self.assertEqual(len(hr), 30 + 30)                          # one per second, both segments
+        self.assertEqual([t for t, _ in hr], [started + 1000 * k for k in [*range(30), *range(90, 120)]])
+        self.assertLessEqual({b for _, b in hr[:30]}, {72, 73, 74})
+        self.assertEqual({b for _, b in hr[30:]}, {80})
+        self.assertEqual(res.hr_combined, (600 - 100) - 60)
         self.assertEqual((res.imu_rows, res.hr_rows, res.prediction_rows), (len(rec), len(hr), 8))
 
     def test_session_start_defaults_to_mtime_minus_duration_and_can_be_set(self):

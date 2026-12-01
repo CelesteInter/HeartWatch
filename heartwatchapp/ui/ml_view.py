@@ -1,5 +1,7 @@
-"""Section 4 — ML / Activity. Stub: pipeline summary + confusion-matrix placeholder.
-"Export training data" is real -- it backs export_training_csv()."""
+"""Section 4 — ML / Activity: the installed model's status and pipeline (from
+its model_meta.json), plus a confusion-matrix placeholder. The model itself
+runs in Import & review (ui/import_view.py). "Export training data" is
+real -- it backs export_training_csv()."""
 
 from __future__ import annotations
 
@@ -23,9 +25,27 @@ def _left(w: QWidget) -> QWidget:
     lay.addStretch(1)
     return holder
 
+# Shown when there's no model metadata to describe.
 PIPELINE_SUMMARY = (
     "windowed [ax, ay, az, gx, gy, gz]  →  1D CNN  →  TFLite inference"
 )
+
+
+def pipeline_text(meta_path: str | Path = METADATA_PATH) -> str:
+    """The pipeline as the installed model runs it, from its metadata:
+    capture log -> 5 s windows -> its input transform -> 1D CNN -> its
+    classes, run by LiteRT in Import & review."""
+    try:
+        meta = json.loads(Path(meta_path).read_text())
+    except (OSError, ValueError):
+        return PIPELINE_SUMMARY
+    transform = meta.get("input_transform") or "raw"
+    channels = meta.get("input_channels")
+    classes = meta.get("classes") if isinstance(meta.get("classes"), list) else CLASSES
+    inputs = "[ax, ay, az, gx, gy, gz]" if transform == "raw" else f"{transform} ({channels} channels)"
+    return (f"capture log  →  5 s windows  →  {inputs}  →  1D CNN ({meta.get('model_version') or 'unnamed'})"
+            f"  →  {' / '.join(map(str, classes))}\nRun on-device by LiteRT in Import & review; "
+            "the Live Monitor still uses the demo generator.")
 # Derived from ml.inference.INPUT_SHAPE, so the label can't go stale. Shown
 # when there is no exported model (or its metadata can't be read).
 INPUT_SHAPE_TEXT = f"[{', '.join(str(d) for d in INPUT_SHAPE)}]  (window, channels)"
@@ -82,7 +102,7 @@ class MlView(QWidget):
 
         pipeline = Card()
         pipeline.body().addWidget(heading("Pipeline"))
-        summary = QLabel(PIPELINE_SUMMARY)
+        summary = QLabel(pipeline_text(meta_path))
         summary.setObjectName("Mono")
         summary.setWordWrap(True)
         pipeline.body().addWidget(summary)

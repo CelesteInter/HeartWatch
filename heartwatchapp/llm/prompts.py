@@ -35,7 +35,8 @@ from ..ask import vocab as _ask_vocab
 
 # Lives in data/stats.py so the plain-text fallback formats durations the
 # same way; re-exported here because the prompt is where it matters most.
-from ..data.stats import format_duration_words, ordered_activities
+from ..data.stats import (covers_whole_session, format_duration_words, no_reading_seconds,
+                          ordered_activities)
 
 __all__ = [
     "ASK_SYSTEM_PROMPT",
@@ -82,6 +83,10 @@ def session_fact_lines(stats: dict) -> list[str]:
     heart rate, and (if known) the activity the peak happened during.
     Each line is written exactly as it should appear in prose."""
     lines = [f"Session length: {format_duration_words(stats['duration_s'])}"]
+    # Same rule as the plain summary: name the time with no activity reading
+    # when it's too long to call the readings "the whole session".
+    if stats.get("activity_seconds") and not covers_whole_session(stats):
+        lines.append(f"Time with no activity reading: {format_duration_words(no_reading_seconds(stats))}")
     if stats.get("avg_hr") is not None:
         lines.append(f"Average heart rate: {stats['avg_hr']:.0f} bpm")
     if stats.get("max_hr") is not None:

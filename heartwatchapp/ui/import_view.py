@@ -70,7 +70,10 @@ NOTE_TEXT = ("Sitting and Standing both show as Still. "
 LABEL_HINT = "Always saved as use=exclude: an imported file never goes into training."
 OUTSIDE_HINT = (f"This start is outside the Dashboard's {RANGE_TEXT.lower()}, so the Dashboard "
                 "won't show this session. Use \"Set to now\" if that's not what you want.")
-CHOOSE = "Choose…"
+WHY_TEXT = "Choose both sensor ranges to analyze the file."
+WHY_NO_FILE = "Choose a log file and both sensor ranges to analyze it."
+# Gap left before an existing session when "Set to now" moves an import earlier.
+PLACEMENT_GAP_MS = 60_000
 
 
 # ------------------------------------------------------------------ review
@@ -142,6 +145,36 @@ def _pct(n: int, total: int) -> str:
 
 def _local(ms: int) -> datetime.datetime:
     return datetime.datetime.fromtimestamp(ms / 1000)
+
+
+def place_session(duration_ms: int, now_ms: int, spans) -> tuple[int, list[int]]:
+    """Start for an import that should end now ("Set to now") without
+    overlapping any existing session: if [now - duration, now) overlaps
+    sessions, end 1 minute (PLACEMENT_GAP_MS) before the earliest of them
+    starts, and repeat until clear. Never ends after now. spans: (id,
+    started_at, ended_at or None for one still recording). Returns (start,
+    ids of the sessions it was moved for, in order)."""
+    end, moved = now_ms, []
+    while True:
+        start = end - duration_ms
+        hits = [(s, sid) for sid, s, e in spans if s < end and (e if e is not None else now_ms) > start]
+        if not hits:
+            return start, moved
+        first_start, _ = min(hits)
+        moved += [sid for _, sid in sorted(hits, reverse=True) if sid not in moved]
+        end = first_start - PLACEMENT_GAP_MS
+
+
+def _sessions_text(ids) -> str:
+    ids = [str(i) for i in ids]
+    if len(ids) == 1:
+        return f"session {ids[0]}"
+    return f"sessions {', '.join(ids[:-1])} and {ids[-1]}"
+
+
+def overlapping(start_ms: int, duration_ms: int, spans, now_ms: int) -> list[int]:
+    end = start_ms + duration_ms
+    return [sid for sid, s, e in spans if s < end and (e if e is not None else now_ms) > start_ms]
 
 
 # ------------------------------------------------------------------ worker
@@ -260,7 +293,7 @@ class ImportWorker(QObject):
 
 def _range_combo(values, unit: str) -> QComboBox:
     combo = QComboBox()
-    combo.addItem(CHOOSE, None)
+    combo.addItem(f"Choose ±{unit}…", None)
     for v in values:
         combo.addItem(f"±{v:g} {unit}", v)
     combo.setCurrentIndex(0)
@@ -331,11 +364,8 @@ class ImportView(QWidget):
         self.gyro_range = _range_combo(spec.GYRO_COUNTS_PER_DPS, "°/s")
         self.accel_range.currentIndexChanged.connect(self._on_ranges_changed)
         self.gyro_range.currentIndexChanged.connect(self._on_ranges_changed)
-        ranges = QHBoxLayout()
-        ranges.addWidget(self.accel_range)
-        ranges.addWidget(self.gyro_range)
-        ranges.addStretch(1)
-        form.addRow("Sensor ranges", ranges)
+        form.addRow("Accelerometer", self.accel_range)
+        form.addRow("Gyroscope", self.gyro_range)
 
         self.wearer = QLineEdit()
         self.wearer.setPlaceholderText("who wore the watch (required)")
@@ -362,6 +392,10 @@ class ImportView(QWidget):
         self.start_edit = QDateTimeEdit()
         self.start_edit.setDisplayFormat("yyyy-MM-dd HH:mm:ss")
         self.start_edit.setCalendarPopup(True)
+        # Blank until an analysis gives a duration: the minimum shows as " ".
+        self.start_edit.setMinimumDateTime(QDateTime.fromMSecsSinceEpoch(0))
+        self.start_edit.setSpecialValueText(" ")
+        self.start_edit.setDateTime(self.start_edit.minimumDateTime())
         self.start_edit.dateTimeChanged.connect(self._on_start_edited)
         self.now_button = QPushButton("Set to now")
         self.now_button.setObjectName("GhostButton")
@@ -375,9 +409,14 @@ class ImportView(QWidget):
         self.hint_label.setWordWrap(True)
         self.hint_label.setStyleSheet(f"color: {self.theme.c('warning')};")
         self.hint_label.hide()
+        self.place_label = QLabel("")
+        self.place_label.setWordWrap(True)
+        self.place_label.setStyleSheet(f"color: {self.theme.c('warning')};")
+        self.place_label.hide()
         start_box = QVBoxLayout()
         start_box.addLayout(start_row)
         start_box.addWidget(self.range_label)
+        start_box.addWidget(self.place_label)
         start_box.addWidget(self.hint_label)
         form.addRow("Session start", start_box)
         card.body().addLayout(form)
@@ -399,6 +438,8 @@ class ImportView(QWidget):
         actions.addWidget(self.busy)
         actions.addStretch(1)
         card.body().addLayout(actions)
+        self.why_label = muted(WHY_NO_FILE)
+        card.body().addWidget(self.why_label)
         self.status_label = muted("")
         self.error_label = QLabel("")
         self.error_label.setStyleSheet(f"color: {self.theme.c('danger')};")
@@ -445,7 +486,8 @@ class ImportView(QWidget):
     def set_file(self, path) -> None:
         """Use this capture file (the file picker calls it)."""
         self._path = Path(path)
-        self.file_label.setText(str(self._path))
+        self.file_label.setText(self._path.name)
+        self.file_label.setToolTip(str(self._path))
         try:
             self._mtime_ms = int(self._path.stat().st_mtime * 1000)
         except OSError:
@@ -538,8 +580,10 @@ class ImportView(QWidget):
         self._pending = None
         self._set_busy(False)
         self._analysis = analysis
+        self.place_label.hide()
         if self._mtime_ms is not None:
             self._set_start(self._mtime_ms - analysis.duration_ms)
+            self._warn_if_overlapping()
         self.show_review(review_from_analysis(analysis, self._path.name))
         self._update_controls()
 
@@ -605,12 +649,39 @@ class ImportView(QWidget):
         self.show_session(item.data(Qt.UserRole))
 
     def _on_start_edited(self, value: QDateTime) -> None:
+        if self._analysis is None:
+            return
         self._start_ms = value.toMSecsSinceEpoch()
         self._update_range()
+        self._warn_if_overlapping()
 
     def _on_set_to_now(self) -> None:
-        if self._analysis is not None:
-            self._set_start(self._now_ms() - self._analysis.duration_ms)
+        if self._analysis is None:
+            return
+        start, moved = place_session(self._analysis.duration_ms, self._now_ms(), self._spans())
+        self._set_start(start)
+        if moved:
+            self.place_label.setText(f"Moved earlier to avoid overlapping {_sessions_text(moved)}")
+            self.place_label.show()
+        else:
+            self.place_label.hide()
+
+    def _spans(self):
+        try:
+            return db.session_spans(self._db_path)
+        except sqlite3.Error as e:
+            logger.warning("can't read sessions to check for overlaps: %s", e)
+            return []
+
+    def _warn_if_overlapping(self) -> None:
+        """A start typed in (or prefilled) that overlaps a session: warn, don't block."""
+        hits = overlapping(self._start_ms, self._analysis.duration_ms, self._spans(), self._now_ms())
+        if hits:
+            self.place_label.setText(f"This time overlaps {_sessions_text(hits)}; Import will "
+                                     "still keep it, but both will count on the Dashboard.")
+            self.place_label.show()
+        else:
+            self.place_label.hide()
 
     # -- helpers -------------------------------------------------------------
 
@@ -643,5 +714,13 @@ class ImportView(QWidget):
         self.import_button.setEnabled(ready)
         self.now_button.setEnabled(self._analysis is not None)
         self.start_edit.setEnabled(self._analysis is not None)
+        needs_choice = self._path is None or accel is None or gyro is None
+        self.why_label.setText(WHY_NO_FILE if self._path is None else WHY_TEXT)
+        self.why_label.setVisible(needs_choice)
         if self._analysis is None:
+            self._start_ms = None
+            self.start_edit.blockSignals(True)
+            self.start_edit.setDateTime(self.start_edit.minimumDateTime())
+            self.start_edit.blockSignals(False)
+            self.place_label.hide()
             self._update_range()

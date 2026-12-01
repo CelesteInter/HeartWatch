@@ -278,6 +278,15 @@ def _activity_at(segments: list[tuple[int, int, str | None]], ts: int) -> str | 
     return None
 
 
+def mostly_activity(
+    predictions: list[tuple[int, str, float]], session_start_ms: int, session_end_ms: int
+) -> str | None:
+    """The activity with the most predicted time in one session (ties: the
+    one that appeared first), or None if no time is credited to any."""
+    ordered = ordered_activities(time_per_activity(predictions, session_start_ms, session_end_ms))
+    return ordered[0][0] if ordered else None
+
+
 def ordered_activities(activity_seconds: dict[str, float]) -> list[tuple[str, float]]:
     """(label, seconds) pairs, most time first. Ties keep the dict's own
     order, which for compute_session_stats() output is the order each
@@ -332,6 +341,29 @@ def confidence_caveat(stats: dict) -> str | None:
     return None
 
 
+# "for the whole session" is only said when the time with no activity
+# reading is small: at most this many seconds, or at most this share of the
+# session. Every capture loses its first and last 5 s to trimming, so a
+# short, fully-covered recording still counts as the whole session.
+WHOLE_SESSION_MAX_GAP_S = 30.0
+WHOLE_SESSION_MAX_GAP_FRACTION = 0.10
+
+
+def no_reading_seconds(stats: dict) -> float:
+    """Session time not covered by any activity prediction (pauses, the
+    trimmed start and end of an imported log): duration - activity time."""
+    covered = sum((stats.get("activity_seconds") or {}).values())
+    return max(0.0, float(stats.get("duration_s") or 0.0) - covered)
+
+
+def covers_whole_session(stats: dict) -> bool:
+    """True if the activity readings cover the session, give or take
+    WHOLE_SESSION_MAX_GAP_S or WHOLE_SESSION_MAX_GAP_FRACTION."""
+    gap = no_reading_seconds(stats)
+    duration = float(stats.get("duration_s") or 0.0)
+    return gap <= WHOLE_SESSION_MAX_GAP_S or gap <= WHOLE_SESSION_MAX_GAP_FRACTION * duration
+
+
 def format_stats_plain(stats: dict) -> str:
     """Plain-language, non-AI rendering of compute_session_stats()'s
     output, in short readable sentences, e.g.:
@@ -343,7 +375,10 @@ def format_stats_plain(stats: dict) -> str:
 
     Activities are listed most time first (see ordered_activities()). A
     session with exactly one predicted activity says "Activity: Walking
-    for the whole session." instead of a one-item list.
+    for the whole session." instead of a one-item list -- but only if the
+    readings cover it (covers_whole_session()); otherwise "Activity:
+    Walking for 5 minutes 25 seconds; no activity reading for the other
+    10 minutes 4 seconds."
 
     This is what the user sees by default (HEARTWATCH_SUMMARY_MODE=plain)
     and, in llm mode, whenever there's no AI summary -- Ollama
@@ -365,8 +400,14 @@ def format_stats_plain(stats: dict) -> str:
         sentences.append("No heart-rate samples were recorded.")
 
     activities = ordered_activities(stats.get("activity_seconds") or {})
-    if len(activities) == 1:
+    if len(activities) == 1 and covers_whole_session(stats):
         sentences.append(f"Activity: {activities[0][0]} for the whole session.")
+    elif len(activities) == 1:
+        label, seconds = activities[0]
+        sentences.append(
+            f"Activity: {label} for {format_duration_words(seconds)}; no activity reading for "
+            f"the other {format_duration_words(no_reading_seconds(stats))}."
+        )
     elif activities:
         breakdown = ", ".join(
             f"{label} {format_duration_words(seconds)}" for label, seconds in activities

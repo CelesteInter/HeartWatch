@@ -31,9 +31,12 @@ the log's duration -- a file is last written when its recording ends) and
 every sample, heart-rate reading and prediction keeps its offset from the
 log's first IMU reading. End-of-log pauses stay as gaps.
 
-Heart rate: "Heart rate: N BPM" lines with N > 0, rounded to whole BPM;
-0 BPM lines (no reading) are dropped and counted, as are readings outside
-the IMU readings' time span.
+Heart rate: "Heart rate: N BPM" lines with N > 0; 0 BPM lines (no
+reading) are dropped and counted, as are readings outside the IMU
+readings' time span. These logs repeat the heart rate on every IMU line
+(~40 a second), so at most one sample per second is stored: the median of
+that second's readings, rounded to whole BPM, at the start of that second
+(seconds counted from the log's first IMU reading).
 """
 
 from __future__ import annotations
@@ -102,6 +105,7 @@ class ImportResult:
     hr_zero_dropped: int
     hr_outside_dropped: int
     imports_manifest: Path
+    hr_combined: int = 0              # readings merged into the per-second medians
 
 
 # ------------------------------------------------- steps (patched in tests)
@@ -182,6 +186,19 @@ def read_heart_rate(path: Path) -> tuple[np.ndarray, np.ndarray]:
     return np.array(ts, dtype=np.int64), np.array(bpm, dtype=np.float64)
 
 
+def _hr_per_second(rel_ms: np.ndarray, bpm: np.ndarray, started: int) -> list[tuple]:
+    """One (ts, bpm, None) per second that has readings: the median of that
+    second's readings, rounded, at started + whole seconds since the log's
+    first IMU reading. rel_ms: each reading's ms since that reading."""
+    if not len(rel_ms):
+        return []
+    second = rel_ms // 1000
+    rows = []
+    for s in np.unique(second):
+        rows.append((started + int(s) * 1000, int(round(float(np.median(bpm[second == s])))), None))
+    return rows
+
+
 def _check_not_imported(sha: str, manifests: list[Path], repo_root: Path) -> None:
     for m in manifests:
         if not m.is_file():
@@ -260,8 +277,8 @@ def import_capture(source: str | Path, request: ImportRequest, *, classifier, wr
     zero = hr_bpm <= 0
     inside = (hr_ts >= t0) & (hr_ts <= t_last)
     keep = ~zero & inside
-    hr_rows = [(started + int(t) - t0, int(round(float(b))), None)
-               for t, b in zip(hr_ts[keep], hr_bpm[keep])]
+    hr_rows = _hr_per_second(hr_ts[keep] - t0, hr_bpm[keep], started)
+    hr_combined = int(keep.sum()) - len(hr_rows)
     model_version = analysis.model_version or "unknown"
     pred_rows = [(started + end, label, float(conf), model_version)
                  for _, end, label, conf in analysis.rows]
@@ -323,7 +340,8 @@ def import_capture(source: str | Path, request: ImportRequest, *, classifier, wr
         raise CaptureImportError(f"import failed while {step}, nothing was kept: {reason}") from e
 
     return ImportResult(session_id, rel, sha, analysis, started, ended, len(imu_rows), len(hr_rows),
-                        len(pred_rows), int(zero.sum()), int((~zero & ~inside).sum()), imports)
+                        len(pred_rows), int(zero.sum()), int((~zero & ~inside).sum()), imports,
+                        hr_combined)
 
 
 def _undo(writer, session_id, tmp_manifest: Path, tmp_copy: Path, dest: Path | None,

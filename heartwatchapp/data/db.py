@@ -225,6 +225,14 @@ def import_session(
     return session_id
 
 
+def session_spans(path: str | Path | None = None) -> list[tuple[int, int, int | None]]:
+    """(id, started_at, ended_at) of every session (ended_at None while
+    recording), oldest first -- for placing an import so it doesn't overlap."""
+    with contextlib.closing(_connect(path)) as conn:
+        return [tuple(r) for r in conn.execute(
+            "SELECT id, started_at, ended_at FROM sessions ORDER BY started_at, id")]
+
+
 def get_session_predictions(session_id: int, path: str | Path | None = None
                             ) -> tuple[dict | None, list[tuple]]:
     """One session's row (id, started_at, ended_at, label, notes) and its

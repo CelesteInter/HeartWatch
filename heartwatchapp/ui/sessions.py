@@ -27,7 +27,9 @@ from ..data import db, queries, stats
 from ..llm.worker import LlmWorker
 from .charts import _CanvasHost
 from .theme import Theme
-from .widgets import Card, Divider, PlaceholderState, clear_layout, heading, muted
+from ..ml import spec
+from .widgets import (Card, Divider, PlaceholderState, clear_layout, heading, muted,
+                      session_title)
 
 # Filter text -> data/queries.py range name, so "Last 7 days" means the same
 # calendar days here as on the Dashboard.
@@ -138,7 +140,7 @@ class SessionsView(QWidget):
             values = [
                 _format_dt(s["started_at"]),
                 _format_duration(s["duration_s"]),
-                s["label"] or "Unlabeled",
+                _activity_cell(s),
                 str(s["sample_count"]),
                 avg_bpm,
                 peak_bpm,
@@ -162,6 +164,37 @@ class SessionsView(QWidget):
         dlg.deleteLater()
 
 
+def _activity_cell(s: dict) -> str:
+    """The Sessions table's Activity column: the label, "Imported · mostly
+    Walking" for an unlabeled import, else "Unlabeled"."""
+    title, activity = session_title(s["label"], s.get("device_id"), s.get("mostly"))
+    return title if activity else "Unlabeled"
+
+
+def _matching_range(scale, table: dict) -> float | None:
+    for value, counts in table.items():
+        if scale and abs(scale * counts - 1) < 1e-9:
+            return value
+    return None
+
+
+def ranges_text(accel_scale, gyro_scale) -> str:
+    """"±2 g / ±250 °/s" from a session's stored scales (spec's sensitivity
+    tables); scales that match no sensor range are shown as numbers."""
+    if accel_scale is None or gyro_scale is None:
+        return "unknown"
+    g = _matching_range(accel_scale, spec.ACCEL_COUNTS_PER_G)
+    d = _matching_range(gyro_scale, spec.GYRO_COUNTS_PER_DPS)
+    if g is None or d is None:
+        return f"accel x{accel_scale:g}, gyro x{gyro_scale:g}"
+    return f"±{g:g} g / ±{d:g} °/s"
+
+
+# Heart-rate readings further apart than this are drawn as separate pieces
+# of line, so a pause in the log isn't bridged by a straight line.
+HR_GAP_MS = 2_000
+
+
 class _SessionHRChart(_CanvasHost):
     """Static HR-over-time line for the session detail dialog."""
 
@@ -182,12 +215,21 @@ class _SessionHRChart(_CanvasHost):
         ax.tick_params(colors=muted_c, labelsize=8)
         ax.grid(True, color=border, linewidth=0.5, alpha=0.5)
 
+        # One (xs, ys) run per stretch without a gap longer than HR_GAP_MS.
+        self.runs: list[tuple[list[float], list[float]]] = []
         if hr_series:
             t0 = hr_series[0][0]
-            xs = [(ts - t0) / 1000 for ts, _ in hr_series]
-            ys = [bpm for _, bpm in hr_series]
-            ax.plot(xs, ys, color=theme.c("danger"), linewidth=1.6)
-            ax.fill_between(xs, ys, min(ys) - 3, color=theme.c("danger"), alpha=0.12)
+            prev = None
+            for ts, bpm in hr_series:
+                if prev is None or ts - prev > HR_GAP_MS:
+                    self.runs.append(([], []))
+                self.runs[-1][0].append((ts - t0) / 1000)
+                self.runs[-1][1].append(bpm)
+                prev = ts
+            floor = min(bpm for _, bpm in hr_series) - 3
+            for xs, ys in self.runs:
+                ax.plot(xs, ys, color=theme.c("danger"), linewidth=1.6)
+                ax.fill_between(xs, ys, floor, color=theme.c("danger"), alpha=0.12)
             ax.set_xlabel("seconds into session", color=muted_c, fontsize=8)
 
         fig.tight_layout(pad=0.4)
@@ -215,13 +257,17 @@ class SessionDetailDialog(QDialog):
         lay.setContentsMargins(20, 20, 20, 20)
         lay.setSpacing(10)
 
-        label = session.get("label") or "Unlabeled session"
-        lay.addWidget(heading(f"Session #{session_id} · {label}"))
+        mostly = None
+        if session.get("started_at") is not None:
+            end = session.get("ended_at") or session["started_at"]
+            mostly = stats.mostly_activity(timeline["predictions"], session["started_at"], end)
+        title, _ = session_title(session.get("label"), session.get("device_id"), mostly)
+        lay.addWidget(heading(f"Session #{session_id} · {title}"))
         lay.addWidget(
             muted(
                 f"Started {_format_dt(session.get('started_at'))} · "
                 f"Device: {session.get('device_id') or 'unknown'} · "
-                f"Scales: accel x{session.get('accel_scale')}, gyro x{session.get('gyro_scale')}"
+                f"Ranges: {ranges_text(session.get('accel_scale'), session.get('gyro_scale'))}"
             )
         )
         lay.addWidget(

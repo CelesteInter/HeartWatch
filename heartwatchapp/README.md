@@ -470,8 +470,9 @@ data, from one person, with one recording each of two activities
 the wrist angle rather than the motion (it calls every Running and every
 new Walking window "Standing"). The v1 pipeline (below) adds Bobby's
 captures, a manifest, and scores that always hold out whole files. The
-model is **not wired into any screen**. The Live Monitor and the
-predictions table still use the `demo-dummy` generator.
+model (v2, `har-cnn-v2-magnitude`) now runs in the app's **Import &
+review** screen, on saved watch logs (see "Importing a log and reviewing
+it" below). The Live Monitor still uses the `demo-dummy` generator.
 
 **The rule (all numbers in `ml/spec.py`):**
 
@@ -689,6 +690,81 @@ The v2 model (`har-cnn-v2-magnitude`) is in the repo: `heartwatchapp/ml/models/h
 
 Limits: only Still vs Walking, only the old ESP-IDF log format, and so far it is no better than the simple motion rule.
 
+### Importing a log and reviewing it
+
+The app's **Import & review** screen (sidebar, the upload-arrow icon above
+Settings) runs the same analysis as `predict_capture` on a saved watch log
+and keeps the result as a session, so the Dashboard, Sessions, summaries
+and the Ask bar work on real recordings.
+
+1. **Choose file…** and pick the log. Then pick **both sensor ranges**
+   (Accelerometer and Gyroscope) -- there's no default; for every log so
+   far that's ±2 g and ±250 °/s. Nothing is analysed until both are set.
+2. Fill in the wearer (required), wrist, orientation, uploaded by and
+   notes. The label is optional ("unlabeled" by default).
+3. Check the review: a timeline (gaps are pauses or the trimmed 5 s at
+   each end), the segments, counts per class, mean confidence and, if the
+   sensor hit its limits, a clipping warning.
+4. **Session start** is prefilled with the file's modified time minus the
+   log's length. **Set to now** makes it end now -- or, if that would
+   overlap an existing session, moves it to end 1 minute before it (and
+   says so). A warning shows if the start is outside the Dashboard's last
+   7 days, or if a start you typed overlaps a session.
+5. **Import.** It's all or nothing: the raw file goes to
+   `HeartWatch/test/captures/<YYYYMMDD-HHMMSS>_<wearer>_<sha8>.txt`, a row
+   goes to `HeartWatch/test/captures/imports.csv`, and a session (raw
+   counts, heart rate at most once a second, the model's predictions) goes
+   into the database. The same file can't be imported twice (checked by
+   SHA-256 against `imports.csv` and `ml/captures.csv`).
+
+Things to know:
+- **Commit an imported file and its `imports.csv` row together** -- a row
+  whose file isn't in git breaks `predict_capture --manifest` on that
+  manifest for everyone else. The tracked `ml/captures.csv` is never
+  written by the app.
+- Imports are **always `use=exclude`**, labeled or not: an import can never
+  change the next trained model. Adding one to training is a manual edit
+  of `ml/captures.csv`.
+- Sitting and Standing both show as **Still**. Running shows as Walking
+  until the sensor is set to ±8 g.
+- Earlier imports are listed under **Previous imports**; clicking one
+  rebuilds its review from the database without running the model again.
+- `HEARTWATCH_CAPTURES_DIR` moves the captures folder (it must stay inside
+  the repo); `HEARTWATCH_MANIFEST_PATH` points the duplicate check at a
+  different tracked manifest.
+
+#### Demo prep (a separate demo database)
+
+Never point `HEARTWATCH_DB_PATH` at `heartwatchapp/data/heartwatch.db`;
+the demo gets its own copy of the repo and its own database.
+
+1. Copy the repo (no `.git`, venvs or databases) to a durable folder:
+   ```
+   mkdir -p ~/HeartWatchDemo
+   rsync -a --exclude .git --exclude .venv --exclude __pycache__ --exclude .pio \
+     --exclude 'heartwatch.db*' --exclude 'ml/runs' ./ ~/HeartWatchDemo/repo/
+   head -1 heartwatchapp/ml/captures.csv > ~/HeartWatchDemo/standin_captures.csv
+   ```
+2. Launch from the copy, with the demo database and the header-only
+   stand-in manifest (so files already in `ml/captures.csv` can be
+   imported for the demo), using the repo's venv:
+   ```
+   cd ~/HeartWatchDemo/repo && \
+   HEARTWATCH_DB_PATH=~/HeartWatchDemo/demo.db \
+   HEARTWATCH_MANIFEST_PATH=~/HeartWatchDemo/standin_captures.csv \
+   /path/to/HeartWatch/heartwatchapp/.venv/bin/python -B -m heartwatchapp.main
+   ```
+   Run it from the copy's folder: that's what makes Python use the copy's
+   code. Don't use `run.sh` there (it would create a venv in the copy).
+3. Import the demo recordings (the stand → walk → stand capture, plus Bobby's
+   files) within 7 days of the demo, with **Set to now**, one after
+   another -- each one is placed before the previous so none overlap.
+   **Leave `Running.txt` out of the demo database**: its heart rate is noise.
+4. To start over: quit the app, delete `~/HeartWatchDemo/demo.db*` and
+   `~/HeartWatchDemo/repo/HeartWatch/test/captures/`, and import again.
+5. Summaries are plain by default; `HEARTWATCH_SUMMARY_MODE=llm` uses the
+   local model if Ollama is running.
+
 ## Where numbers come from
 
 Every number the app shows -- the Dashboard's cards, bars and donut, the
@@ -893,7 +969,7 @@ heartwatchapp/
 | 3 | Live Monitor — dummy sine HR + IMU axes + dummy activity predictions (`model_version "demo-dummy"`) until milestone 6; preview, Start/Stop recording with an optional activity label, crash recovery | done |
 | 4 | "Ask about your data" bar — keyword parser + local model (gemma3:1b) fill a form; Python answers via `data/queries.py` | done (v1.1: typos, session summary, activity breakdown, evidence check, suggestions; see Known limitations) |
 | 5 | SQLite integration (replace demo data) | done for the Dashboard, Sessions and the AI bar (all through `data/queries.py`); the Live Monitor saves only what you record, from a swappable data source (`sources/`), still dummy data |
-| 6 | BLE stream from ESP32-S3 + real TFLite inference | BLE not started; activity-model pipeline v0 built (single-subject plumbing test, not wired into any screen; see Activity model) |
+| 6 | BLE stream from ESP32-S3 + real TFLite inference | BLE not started; the v2 activity model runs on imported watch logs in Import & review (see Activity model); the Live Monitor still uses the demo generator |
 | — | Session summaries | done — plain (Python-written) by default; AI phrasing via Ollama / gemma3:1b with `HEARTWATCH_SUMMARY_MODE=llm`, degrades to the plain summary otherwise |
 
 The Dashboard, Sessions and AI bar read the SQLite database. The Live Monitor's

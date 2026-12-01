@@ -33,6 +33,7 @@ from .widgets import (
     clear_layout,
     heading,
     muted,
+    session_title,
 )
 
 DASHBOARD_RANGE = "last_7_days"
@@ -273,8 +274,8 @@ class DashboardView(QWidget):
         for i, s in enumerate(sessions):
             if i:
                 card.body().addWidget(Divider())
-            name = s["label"] or "Unlabeled session"
+            name, activity = session_title(s["label"], s.get("device_id"), s.get("mostly"))
             meta = _format_session_meta(s["started_at"], s["duration_s"])
-            card.body().addWidget(SessionRow(name, meta, s["label"], s["peak_bpm"], self.theme))
+            card.body().addWidget(SessionRow(name, meta, activity, s["peak_bpm"], self.theme))
         card.body().addStretch(1)
         return card

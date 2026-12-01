@@ -12,7 +12,22 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .theme import Theme
+from .theme import Theme, display_name
+
+UNLABELED_SESSION = "Unlabeled session"
+IMPORT_DEVICE_ID = "capture-import"   # data/db.py's IMPORT_DEVICE_ID (ui doesn't import data here)
+
+
+def session_title(label: str | None, device_id: str | None, mostly: str | None
+                  ) -> tuple[str, str | None]:
+    """(title, activity for its color) for a session row or heading. A label
+    wins. An imported session with no label shows what the model saw most:
+    "Imported · mostly Walking". Anything else is "Unlabeled session", no color."""
+    if label:
+        return label, label
+    if device_id == IMPORT_DEVICE_ID and mostly:
+        return f"Imported · mostly {display_name(mostly)}", mostly
+    return UNLABELED_SESSION, None
 
 
 class Card(QFrame):

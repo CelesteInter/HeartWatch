@@ -166,6 +166,9 @@ class TimelineChart(_CanvasHost):
             self.ax.set_xlim(0, last + max(1.0, last * 0.01))
             self.ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.45), ncol=len(bars),
                            frameon=False, fontsize=8, labelcolor=muted)
+        else:
+            self.ax.set_xticks([])          # nothing analysed yet: no meaningless 0:00 ticks
+            self.ax.spines["bottom"].set_visible(False)
         self.ax.set_ylim(0, 1)
         self.bars = bars
         self.fig.subplots_adjust(left=0.02, right=0.98, top=0.95, bottom=0.45)
