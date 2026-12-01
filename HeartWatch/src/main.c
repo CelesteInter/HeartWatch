@@ -253,7 +253,7 @@ void app_main(void)
                 device_state = STATE_SLEEP; // End log and sleep
             } else if (device_state == STATE_SLEEP ||
                        device_state == STATE_DISPLAY) {
-                log_pointer = 0;
+                // log_pointer = 0;
                 log_start_time = now;
                 device_state = STATE_LOG;
                 displayHUD(1);
