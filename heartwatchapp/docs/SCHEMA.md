@@ -181,7 +181,7 @@ The Dashboard and the Sessions filter ask for data by range ("Today",
   open by a crash is closed at the next launch and counts from then on.
 
 SQL only selects the rows; every number is computed in `data/stats.py`
-(see the README's "Where numbers come from").
+(see [Where numbers come from](data.md)).
 
 ## The `samples_flat` view, and why it exists
 
