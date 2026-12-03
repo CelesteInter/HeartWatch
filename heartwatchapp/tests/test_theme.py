@@ -12,6 +12,13 @@ by rendering offscreen: scrollbars are slim with a muted handle on a clear
 track (no default light handle in the dark theme), and combo boxes, the
 date field and text boxes draw the accent-colored border when focused.
 
+Data tables (the dump table in Import & review, objectName "DataTable")
+get a solid surface with striped rows, a header, a grid, filled checkboxes
+and muted text for rows that can't be imported (the too-short log) --
+checked in both themes from the polished palette and from rendered pixels,
+with the same contrast bars: 4.5 for text, 3 for disabled text and for the
+checkbox outlines.
+
     python -m unittest heartwatchapp.tests.test_theme
 """
 
@@ -23,6 +30,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import unittest  # noqa: E402
 
+from PySide6.QtCore import Qt  # noqa: E402
 from PySide6.QtGui import QColor, QPalette  # noqa: E402
 from PySide6.QtWidgets import (  # noqa: E402
     QApplication,
@@ -33,6 +41,8 @@ from PySide6.QtWidgets import (  # noqa: E402
     QListWidget,
     QPlainTextEdit,
     QSpinBox,
+    QTableWidget,
+    QTableWidgetItem,
     QTextEdit,
     QVBoxLayout,
     QWidget,
@@ -174,6 +184,138 @@ class RenderedThemeTests(unittest.TestCase):
                     self.app.processEvents()
                     self.assertTrue(w.hasFocus())
                     self.assertEqual(top_edge(), theme.c("accent"))
+
+
+BLOCK = "\u2588" * 6          # solid glyphs: their pixels are the text color
+
+
+def data_table(theme: Theme, rows: int = 3) -> QTableWidget:
+    """A table set up like the dump table: row 0 ticked, row 1 unticked,
+    the last row disabled (too short)."""
+    t = QTableWidget(rows, 2)
+    t.setObjectName("DataTable")
+    t.setAlternatingRowColors(True)
+    t.setHorizontalHeaderLabels(["Import", BLOCK])
+    for r in range(rows):
+        check = QTableWidgetItem()
+        enabled = r < rows - 1
+        flags = Qt.ItemIsUserCheckable | Qt.ItemIsSelectable
+        check.setFlags(flags | Qt.ItemIsEnabled if enabled else flags)
+        check.setCheckState(Qt.Checked if r == 0 else Qt.Unchecked)
+        t.setItem(r, 0, check)
+        text = QTableWidgetItem(BLOCK)
+        if not enabled:
+            text.setFlags(Qt.ItemIsSelectable)
+        t.setItem(r, 1, text)
+    t.resize(320, 160)
+    return t
+
+
+def most_common(img, rect, exclude=()) -> str:
+    names = [img.pixelColor(x, y).name() for x in range(rect.left() + 1, rect.right())
+             for y in range(rect.top() + 1, rect.bottom())]
+    names = [n for n in names if n not in exclude]
+    return max(set(names), key=names.count) if names else ""
+
+
+class DataTableThemeTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = QApplication.instance() or QApplication([])
+
+    def polished(self, theme: Theme) -> QTableWidget:
+        root = QWidget()
+        self.addCleanup(root.deleteLater)
+        root.setStyleSheet(theme.stylesheet())
+        table = data_table(theme)
+        QVBoxLayout(root).addWidget(table)
+        table.ensurePolished()
+        return table
+
+    def test_each_theme_gives_data_tables_its_surface_stripe_and_selection_colors(self) -> None:
+        for mode in ("dark", "light"):
+            theme = Theme(mode)
+            pal = self.polished(theme).palette()
+            with self.subTest(mode=mode):
+                self.assertEqual(pal.color(QPalette.ColorRole.Base).name(), theme.c("surface_1"))
+                self.assertEqual(pal.color(QPalette.ColorRole.AlternateBase).name(),
+                                 theme.c("surface_2"))
+                self.assertEqual(pal.color(QPalette.ColorRole.Text).name(), theme.c("text"))
+                self.assertEqual(pal.color(QPalette.ColorRole.Highlight).name(),
+                                 theme.c("accent_soft"))
+                self.assertEqual(pal.color(QPalette.ColorRole.HighlightedText).name(),
+                                 theme.c("text"))
+
+    def test_the_data_table_colors_are_readable_in_each_theme(self) -> None:
+        for mode in ("dark", "light"):
+            theme = Theme(mode)
+            pal = self.polished(theme).palette()
+            base = pal.color(QPalette.ColorRole.Base)
+            alt = pal.color(QPalette.ColorRole.AlternateBase)
+            with self.subTest(mode=mode):
+                # A painted surface, not the window showing through.
+                self.assertEqual(base.alpha(), 255)
+                self.assertEqual(alt.alpha(), 255)
+                self.assertNotEqual(base.name(), alt.name(), "rows aren't striped")
+                text = pal.color(QPalette.ColorRole.Text).name()
+                for surface in (base.name(), alt.name()):
+                    self.assertGreaterEqual(contrast(text, surface), 4.5)
+                self.assertGreaterEqual(contrast(pal.color(QPalette.ColorRole.HighlightedText).name(),
+                                                 pal.color(QPalette.ColorRole.Highlight).name()), 4.5)
+
+
+class RenderedDataTableTests(unittest.TestCase):
+    """The data table drawn offscreen: what each part is really painted with."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = QApplication.instance() or QApplication([])
+
+    shown = RenderedThemeTests.shown              # the helper only, not its tests
+
+    def test_rows_header_and_disabled_row_are_drawn_readably_in_each_theme(self) -> None:
+        for mode in ("dark", "light"):
+            theme = Theme(mode)
+            table = data_table(theme)
+            self.shown(theme, table)
+            table.clearSelection()
+            table.setCurrentItem(None)
+            self.app.processEvents()
+            img = table.viewport().grab().toImage()
+            col = 1
+            rect = lambda r: table.visualRect(table.model().index(r, col))  # noqa: E731
+            with self.subTest(mode=mode, part="rows"):
+                row0_bg = img.pixelColor(rect(0).right() - 2, rect(0).center().y()).name()
+                row1_bg = img.pixelColor(rect(1).right() - 2, rect(1).center().y()).name()
+                self.assertEqual(row0_bg, theme.c("surface_1"))
+                self.assertEqual(row1_bg, theme.c("surface_2"))
+                row0_text = most_common(img, rect(0), exclude={row0_bg})
+                self.assertGreaterEqual(contrast(row0_text, row0_bg), 4.5, row0_text)
+            with self.subTest(mode=mode, part="disabled row"):
+                r = table.rowCount() - 1
+                bg = img.pixelColor(rect(r).right() - 2, rect(r).center().y()).name()
+                text = most_common(img, rect(r), exclude={bg})
+                self.assertEqual(text, theme.c("text_muted"))
+                self.assertGreaterEqual(contrast(text, bg), 3.0)
+            with self.subTest(mode=mode, part="header"):
+                header = table.horizontalHeader()
+                himg = header.grab().toImage()
+                x0 = header.sectionViewportPosition(col)
+                hrect = header.rect().adjusted(x0, 0, 0, -2)
+                hrect.setWidth(header.sectionSize(col))
+                hbg = himg.pixelColor(hrect.right() - 2, 3).name()
+                self.assertEqual(hbg, theme.c("bg"))
+                htext = most_common(himg, hrect, exclude={hbg})
+                self.assertGreaterEqual(contrast(htext, hbg), 4.5, htext)
+            with self.subTest(mode=mode, part="checkboxes"):
+                c0 = table.visualRect(table.model().index(0, 0))
+                ticked = most_common(img, c0, exclude={theme.c("surface_1")})
+                self.assertEqual(ticked, theme.c("accent"))
+                self.assertGreaterEqual(contrast(ticked, theme.c("surface_1")), 3.0)
+                # The unticked box's outline (not its fill) stands out from its row.
+                c1 = table.visualRect(table.model().index(1, 0))
+                outline = most_common(img, c1, exclude={theme.c("surface_2"), theme.c("surface_1")})
+                self.assertGreaterEqual(contrast(outline, theme.c("surface_2")), 3.0, outline)
 
 
 if __name__ == "__main__":

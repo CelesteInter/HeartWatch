@@ -1,0 +1,2 @@
+I (1270268) esp: State changed: LOG -> SLEEP
+I (1271678) esp: State changed: SLEEP -> LOG

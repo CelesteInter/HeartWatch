@@ -1,0 +1,4 @@
+I (210648) esp: State changed: SLEEP -> DISPLAY
+I (212078) esp: State changed: DISPLAY -> TRANSMIT_DATA
+I (212088) esp: State changed: TRANSMIT_DATA -> SLEEP
+I (212328) esp: State changed: SLEEP -> DISPLAY

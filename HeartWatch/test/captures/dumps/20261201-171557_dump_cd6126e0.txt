@@ -1,0 +1,2 @@
+I (959708) esp: State changed: LOG -> LOG_AND_DISPLAY
+I (959908) esp: State changed: LOG_AND_DISPLAY -> LOG

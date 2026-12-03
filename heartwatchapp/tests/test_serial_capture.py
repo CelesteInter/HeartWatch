@@ -33,6 +33,7 @@ import pty  # noqa: E402
 import tempfile  # noqa: E402
 import threading  # noqa: E402
 import time  # noqa: E402
+import tty  # noqa: E402
 import unittest  # noqa: E402
 from pathlib import Path  # noqa: E402
 from types import SimpleNamespace  # noqa: E402
@@ -94,26 +95,53 @@ fake_ports = comports
 
 
 class FakePort:
-    """A pseudo-terminal: pyserial opens `name`; the test writes to `master`."""
+    """A pseudo-terminal: pyserial opens `name`; the test writes to `master`.
+
+    Everything sent arrives, or the test fails: the pty's buffer is small
+    (about 1 KB on macOS), so writes go out in pieces, waiting while it's
+    full. If a send can't finish (the reader stopped reading for
+    WRITE_TIMEOUT_S, or the port broke) before close(), close() raises --
+    a test must never pass on part of what it meant to send."""
+
+    WRITE_TIMEOUT_S = 10.0
+    PIECE = 512
 
     def __init__(self) -> None:
         self.master, self.slave = pty.openpty()
         os.set_blocking(self.master, False)  # a full buffer must never block the test
         self.name = os.ttyname(self.slave)
-        self._streaming = threading.Event()
+        self._streaming = threading.Event()   # set by close(): stop streaming and sending
         self._stream_thread: threading.Thread | None = None
+        self.write_errors: list[str] = []
 
-    def _write(self, data: bytes) -> None:
-        try:
-            os.write(self.master, data)
-        except (BlockingIOError, OSError):
-            pass  # buffer full or port gone: drop it, like a real UART
+    def _write(self, data: bytes, timeout: float | None = WRITE_TIMEOUT_S) -> None:
+        """Send all of `data` (from a background thread), in pieces. timeout
+        None: wait as long as it takes, until close()."""
+        view = memoryview(data)
+        deadline = None if timeout is None else time.monotonic() + timeout
+        while view:
+            if self._streaming.is_set():
+                return                          # closing: the test is over
+            try:
+                view = view[os.write(self.master, view[:self.PIECE]):]
+                continue
+            except BlockingIOError:
+                pass
+            except OSError as e:
+                if not self._streaming.is_set():
+                    self.write_errors.append(f"{len(view)} of {len(data)} bytes not sent: {e}")
+                return
+            if deadline is not None and time.monotonic() > deadline:
+                self.write_errors.append(f"{len(view)} of {len(data)} bytes not sent: nobody "
+                                         f"read the port for {timeout:g} s")
+                return
+            time.sleep(0.002)
 
     def send_later(self, lines: list[str], delay_s: float = 0.4) -> threading.Timer:
         # The reader drops whatever was waiting when it opened the port
         # (reset_input_buffer), so the lines go out after it has opened it.
         data = "".join(line + "\r\n" for line in lines).encode()
-        timer = threading.Timer(delay_s, self._write, (data,))
+        timer = threading.Timer(delay_s, self._write, (data, self.WRITE_TIMEOUT_S))
         timer.start()
         return timer
 
@@ -123,7 +151,7 @@ class FakePort:
             n = 0
             while not self._streaming.is_set():
                 self._write(f"I (1) esp: log{n}: ax: 1, ay: 2, az: 3, gx: 4, gy: 5, gz: 6, "
-                            f"heartrate: 0\r\n".encode())
+                            f"heartrate: 0\r\n".encode(), None)
                 n += 1
                 time.sleep(0.002)
 
@@ -139,6 +167,41 @@ class FakePort:
                 os.close(fd)
             except OSError:
                 pass
+        if self.write_errors:
+            raise AssertionError("FakePort didn't send everything: " + "; ".join(self.write_errors))
+
+
+class FakePortTests(unittest.TestCase):
+    """The test port itself: what a test sends must arrive whole, or fail."""
+
+    def read_all(self, port: FakePort, want: int, timeout: float = 5.0) -> bytes:
+        os.set_blocking(port.slave, False)
+        got = b""
+        end = time.monotonic() + timeout
+        while len(got) < want and time.monotonic() < end:
+            try:
+                got += os.read(port.slave, 4096)
+            except BlockingIOError:
+                time.sleep(0.002)
+        return got
+
+    def test_a_dump_bigger_than_the_pty_buffer_arrives_whole(self) -> None:
+        port = FakePort()
+        self.addCleanup(port.close)
+        lines = [f"I (1) esp: log{n}: ax: {n}, ay: 2, az: 3, gx: 4, gy: 5, gz: 6, heartrate: 70"
+                 for n in range(300)]                                  # about 22 KB
+        want = "".join(line + "\r\n" for line in lines).encode()
+        tty.setraw(port.slave)                 # as pyserial does: bytes through unchanged
+        port.send_later(lines, delay_s=0)
+        self.assertEqual(self.read_all(port, len(want)), want)
+
+    def test_a_send_nobody_reads_fails_at_close(self) -> None:
+        port = FakePort()
+        port.WRITE_TIMEOUT_S = 0.2
+        timer = port.send_later(["x" * 100] * 400, delay_s=0)          # 40 KB, never read
+        timer.join()
+        with self.assertRaisesRegex(AssertionError, "didn't send everything"):
+            port.close()
 
 
 class ReaderStopEventTests(unittest.TestCase):
@@ -409,8 +472,15 @@ class MainWindowSerialPanelTests(unittest.TestCase):
         self.addCleanup(self.writer.stop)
         self.port = FakePort()
         self.addCleanup(self.port.close)
+        # A capture now saves its raw dump (handoff 18): into a scratch repo,
+        # never the real HeartWatch/test/captures.
+        self.repo = Path(tmp.name) / "repo"
+        self.repo.mkdir()
         with fake_ports(self.port.name):
-            self.window = HeartWatchApp(Theme(mode="dark"), self.writer)
+            self.window = HeartWatchApp(
+                Theme(mode="dark"), self.writer,
+                import_options=dict(repo_root=self.repo, captures_dir=self.repo / "captures",
+                                    tracked_manifest=Path(tmp.name) / "captures.csv"))
 
         def close_window() -> None:
             self.window.shutdown()

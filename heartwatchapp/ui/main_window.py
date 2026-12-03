@@ -13,11 +13,14 @@ toggle, so the window creates it once and moves it into each rebuilt page.
 from __future__ import annotations
 
 import logging
+import time
 from collections.abc import Callable
+from pathlib import Path
 
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import (
     QMainWindow,
+    QMessageBox,
     QScrollArea,
     QStackedWidget,
     QVBoxLayout,
@@ -27,12 +30,14 @@ from PySide6.QtWidgets import (
 from .. import config
 from ..data.writer import DatabaseWriter
 from ..llm.worker import LlmWorker
+from ..ml.dump_import import save_raw_dump
+from ..ml.log_dump import read_dump
 from ..recording.controller import RecordingController
 from ..sources.base import DataSource
 from ..sources.dummy import DummySource
 from .ai_bar import AiBar
 from .dashboard import DashboardView
-from .import_view import ImportView
+from .import_view import ImportView, ImportWorker, dump_summary
 from .live_monitor import LiveMonitorView
 from .ml_view import MlView
 from .sessions import SessionsView
@@ -61,6 +66,11 @@ HEALTH_PING_UNAVAILABLE_MS = 5_000
 HEALTH_PING_READY_MS = 45_000
 
 
+def now_ms() -> int:
+    """When a serial capture finished (epoch ms); patched in tests."""
+    return int(time.time() * 1000)
+
+
 class HeartWatchApp(QMainWindow):
     def __init__(
         self,
@@ -69,14 +79,19 @@ class HeartWatchApp(QMainWindow):
         llm_worker: LlmWorker | None = None,
         source: DataSource | None = None,
         clock: Callable[[], int] | None = None,
+        import_options: dict | None = None,
     ):
         """`source`: where live readings come from (default: DummySource).
         `clock`: the recording controller's clock in epoch ms (default: the
-        real one); tests pass a fake source and clock."""
+        real one); tests pass a fake source and clock. `import_options`:
+        repo_root / captures_dir / tracked_manifest for saved dumps and
+        imports (default: config's); tests point them at scratch folders."""
         super().__init__()
         self.theme = theme
         self.writer = writer
         self.llm_worker = llm_worker
+        self.import_options = dict(import_options or {})
+        self.saved_dump_path: Path | None = None
         self.setWindowTitle("HeartWatch")
         self.resize(1180, 780)
         self.setMinimumSize(940, 640)
@@ -165,8 +180,15 @@ class HeartWatchApp(QMainWindow):
         self.live = LiveMonitorView(self.theme, self.recording)
         self.sessions = SessionsView(self.theme, self.llm_worker)
         self.ml = MlView(self.theme)
-        self.importer = ImportView(self.theme, self.writer)
+        # A watch dump loaded in the old form is loaded again in the new one,
+        # so a theme switch doesn't drop a capture that isn't imported yet.
+        old = getattr(self, "importer", None)
+        carry = old.dump_path() if old is not None else None
+        self.importer = ImportView(self.theme, self.writer,
+                                   worker=ImportWorker(self.writer, import_kwargs=self.import_options))
         self.importer.data_changed.connect(self._on_data_changed)
+        if carry is not None and carry.is_file():
+            self.importer.set_file(carry)
         self.settings = SettingsView(
             self.theme, self.writer, recording_session_id=lambda: self.recording.session_id
         )
@@ -195,17 +217,36 @@ class HeartWatchApp(QMainWindow):
         return page
 
     def _on_serial_capture_finished(self, lines: list) -> None:
-        """A serial capture ended with at least one line."""
+        """A serial capture ended with at least one line (finished, or
+        stopped: a stopped dump is still the only copy). Save the raw dump
+        straight away, then open it in Import & review. If the save fails,
+        say so in a dialog; the lines stay on self.serial_lines."""
         self.serial_lines = list(lines)
         logger.info("Serial capture finished: %d lines from %s",
                     len(self.serial_lines), self.serial_capture.port)
-        # TODO(serial import): save these lines to the database. The existing
-        # import path (ml/capture_import.import_capture, the Import & review
-        # form) takes a FILE in the legacy "esp-idf-legacy" format plus the
-        # form's ranges, wearer, wrist and orientation. A serial capture is a
-        # PSRAM log dump ("I (...) esp: logN: ax: ..."), which only
-        # ml/recording.from_log_dump reads, and nothing imports that format
-        # into a session yet. Until one exists, the lines stay on the window.
+        status = self.serial_capture.status
+        try:
+            path = save_raw_dump(self.serial_lines, now_ms(),
+                                 captures_dir=self.import_options.get("captures_dir"),
+                                 repo_root=self.import_options.get("repo_root", config.REPO_ROOT))
+            res, _ = read_dump(path)
+        except Exception as e:  # noqa: BLE001 - any failure must be seen, never lost silently
+            logger.exception("couldn't save the serial capture")
+            reason = str(e).strip().splitlines()[0] if str(e).strip() else type(e).__name__
+            status.setText(f"Not saved — {len(self.serial_lines)} lines kept in memory.")
+            status.setToolTip("")
+            QMessageBox.critical(
+                self, "Couldn't save the capture",
+                f"The capture couldn't be saved to a file: {reason}\n\n"
+                f"Its {len(self.serial_lines)} lines are kept in memory until the next capture "
+                "or until the app closes. The watch's memory was cleared by the dump, so don't "
+                "close the app before fixing this (e.g. free some disk space) and capturing again.")
+            return
+        self.saved_dump_path = path
+        status.setText(f"Saved — {dump_summary(res)} · {path.name}")
+        status.setToolTip(str(path))
+        self._go_to_section([title for title, _ in SECTION_META].index("Import & review"))
+        self.importer.set_file(path)
 
     def _on_health_checked(self, status) -> None:
         self.topbar.set_ai_status(status.ready, status.message, status.daemon_reachable)

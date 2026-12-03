@@ -1,5 +1,14 @@
 """Import & review: pick a watch log, see what the model makes of it, keep it.
 
+Watch dumps (handoff 18): a file of the watch's USB dump -- from a capture
+on this page or picked by hand -- gets a per-log table instead of the
+single start and label: tick the logs to import, check each approximate
+start (the last log ends when the capture finished, earlier ones stacked
+back to back before it) and label. Too-short logs are listed but can't be
+ticked. Import checks every ticked log first and writes nothing if any
+would be refused; then each log becomes its own session
+(ml/dump_import.py), with a per-log result and timeline.
+
 Plain-language overview: choose a capture file and say what it is. The
 sensor ranges have no default (they must be what the watch was set to), and
 nothing is analysed or imported until both are chosen. The model then runs
@@ -28,6 +37,7 @@ import collections
 import datetime
 import itertools
 import json
+import csv
 import logging
 import sqlite3
 import threading
@@ -37,30 +47,36 @@ from pathlib import Path
 
 from PySide6.QtCore import QDateTime, QObject, Qt, Signal
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QComboBox,
     QDateTimeEdit,
     QFileDialog,
     QFormLayout,
     QHBoxLayout,
+    QHeaderView,
     QLabel,
     QLineEdit,
     QListWidget,
     QListWidgetItem,
     QProgressBar,
     QPushButton,
+    QTableWidget,
+    QTableWidgetItem,
     QVBoxLayout,
     QWidget,
 )
 
+from .. import config
 from ..data import db, queries
-from ..ml import spec
-from ..ml.capture_analysis import CaptureError, fmt_time, merge_segments
+from ..ml import log_dump, spec
+from ..ml.capture_analysis import CaptureError, fmt_time, merge_segments, read_capture
 from ..ml.capture_import import (ORIENTATIONS, WRISTS, CaptureImportError, ImportCancelled,
                                  ImportRequest, import_capture)
+from ..ml.dump_import import DumpImportError, import_dump, imported_logs
 from ..ml.inference import CLASSES, METADATA_PATH
 from .charts import TimelineChart
 from .dashboard import DASHBOARD_RANGE, RANGE_TEXT
-from .theme import Theme
+from .theme import DATA_TABLE_PAD_X, Theme
 from .widgets import Card, heading, muted
 
 logger = logging.getLogger("heartwatch.import")
@@ -74,6 +90,34 @@ WHY_TEXT = "Choose both sensor ranges to analyze the file."
 WHY_NO_FILE = "Choose a log file and both sensor ranges to analyze it."
 # Gap left before an existing session when "Set to now" moves an import earlier.
 PLACEMENT_GAP_MS = 60_000
+
+# -- watch dumps (handoff 18) --
+TOO_SHORT_TEXT = "too short for an activity reading"
+DUMP_COLUMNS = ["Import", "Log", "Duration", "Rows", "HR", "Warnings", "Approximate start",
+                "Label", "Result"]
+(COL_IMPORT, COL_LOG, COL_DURATION, COL_ROWS, COL_HR, COL_WARNINGS, COL_START, COL_LABEL,
+ COL_RESULT) = range(len(DUMP_COLUMNS))
+
+
+def rate_caption() -> str:
+    """Read from the constant every time: it will change after the rate check."""
+    return f"Timing assumes {log_dump.DUMP_RATE_HZ:g} readings per second."
+
+
+def dump_summary(res) -> str:
+    """'3 logs found (2:41, 0:52, 0:09 too short)' for a parsed dump."""
+    if not res.logs:
+        return "no logs found"
+    parts = [fmt_time(log.duration_ms) + (" too short" if log.too_short else "") for log in res.logs]
+    return f"{len(res.logs)} log{'s' if len(res.logs) != 1 else ''} found ({', '.join(parts)})"
+
+
+@dataclass
+class DumpRefusal:
+    """import_dump's pre-flight refused the Import: nothing was written."""
+
+    message: str
+    problems: dict                    # log number -> one-line reason
 
 
 # ------------------------------------------------------------------ review
@@ -194,14 +238,19 @@ class ImportWorker(QObject):
     failed = Signal(int, str)          # (request id, one-line reason)
     cancelled = Signal(int)            # (request id)
     committing = Signal(int)           # (request id): writing started, too late to cancel
+    dump_analyzed = Signal(int, object)  # (request id, {log number: CaptureAnalysis | reason})
+    dump_imported = Signal(int, object)  # (request id, [LogOutcome] or DumpRefusal)
 
     def __init__(self, writer=None, *, analyze_fn: Callable | None = None,
                  import_fn: Callable | None = None, classifier_factory: Callable | None = None,
-                 import_kwargs: dict | None = None, parent: QObject | None = None):
+                 import_kwargs: dict | None = None, dump_analyze_fn: Callable | None = None,
+                 dump_import_fn: Callable | None = None, parent: QObject | None = None):
         super().__init__(parent)
         self._writer = writer
         self._analyze_fn = analyze_fn or self._analyze
         self._import_fn = import_fn or self._import
+        self._dump_analyze_fn = dump_analyze_fn or self._analyze_dump
+        self._dump_import_fn = dump_import_fn or self._import_dump
         self._classifier_factory = classifier_factory
         self._import_kwargs = dict(import_kwargs or {})
         self._classifier = None
@@ -226,6 +275,26 @@ class ImportWorker(QObject):
             self._emit(self.committing, rid)
 
         self._start(rid, lambda: self._import_fn(path, request, before_commit), self.imported)
+        return rid
+
+    def request_dump_analysis(self, path, accel_range_g, gyro_range_dps) -> int:
+        rid = next(self._ids)
+        self._start(rid, lambda: self._dump_analyze_fn(path, accel_range_g, gyro_range_dps),
+                    self.dump_analyzed)
+        return rid
+
+    def imported_logs(self, dump) -> dict[int, str]:
+        """The logs of `dump` already in this worker's imports.csv (see
+        dump_import.imported_logs); read on the caller's thread, it's small."""
+        kw = self._import_kwargs
+        return imported_logs(dump, captures_dir=kw.get("captures_dir"),
+                             repo_root=kw.get("repo_root", config.REPO_ROOT))
+
+    def request_dump_import(self, path, requests: dict) -> int:
+        """requests: log number -> ImportRequest. Not cancellable: the
+        pre-flight check is quick, and each log is then all or nothing."""
+        rid = next(self._ids)
+        self._start(rid, lambda: self._dump_import_fn(path, requests), self.dump_imported)
         return rid
 
     def cancel(self, request_id: int) -> None:
@@ -288,6 +357,35 @@ class ImportWorker(QObject):
         return import_capture(path, request, classifier=self._model(), writer=self._writer,
                               before_commit=before_commit, **self._import_kwargs)
 
+    def _analyze_dump(self, path, accel_range_g, gyro_range_dps) -> dict:
+        """Every log of a dump through the model, in memory. Too-short logs
+        and logs that can't be classified get a one-line reason instead."""
+        from ..ml.capture_analysis import analyze
+
+        res, _ = read_capture(lambda: log_dump.read_dump(path))
+        model = self._model()
+        out = {}
+        for log in res.logs:
+            if log.too_short:
+                out[log.number] = TOO_SHORT_TEXT
+                continue
+            try:
+                rec = log_dump.to_recording(log, accel_range_g=accel_range_g,
+                                            gyro_range_dps=gyro_range_dps)
+                out[log.number] = analyze(rec, model)
+            except CaptureError as e:
+                out[log.number] = str(e)
+        return out
+
+    def _import_dump(self, path, requests):
+        if self._writer is None:
+            raise CaptureImportError("the database isn't available, so nothing can be imported")
+        try:
+            return import_dump(path, requests, classifier=self._model(), writer=self._writer,
+                               **self._import_kwargs)
+        except DumpImportError as e:
+            return DumpRefusal(str(e), e.problems)
+
 
 # -------------------------------------------------------------------- view
 
@@ -327,12 +425,22 @@ class ImportView(QWidget):
         self.worker.failed.connect(self._on_failed)
         self.worker.cancelled.connect(self._on_cancelled)
         self.worker.committing.connect(self._on_committing)
+        self.worker.dump_analyzed.connect(self._on_dump_analyzed)
+        self.worker.dump_imported.connect(self._on_dump_imported)
 
         self._path: Path | None = None
         self._mtime_ms: int | None = None
         self._analysis = None
         self._start_ms: int | None = None
         self._pending: tuple[str, int] | None = None
+        # Dump mode (a watch dump is loaded): the parsed dump, each log's
+        # analysis (or why it has none), its start, and what Import did.
+        self._dump = None
+        self._dump_analyses: dict[int, object] = {}
+        self._dump_starts: dict[int, int] = {}
+        # log number -> (imported?, result text) after an Import
+        self._dump_result: dict[int, tuple[bool, str]] = {}
+        self._dump_unticked: set[int] = set()   # logs the user unticked; kept unticked
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -388,6 +496,7 @@ class ImportView(QWidget):
         label_box.addWidget(self.label_picker)
         label_box.addWidget(self.label_hint)
         form.addRow("Label (optional)", label_box)
+        self._form, self._label_box = form, label_box
 
         self.start_edit = QDateTimeEdit()
         self.start_edit.setDisplayFormat("yyyy-MM-dd HH:mm:ss")
@@ -419,7 +528,9 @@ class ImportView(QWidget):
         start_box.addWidget(self.place_label)
         start_box.addWidget(self.hint_label)
         form.addRow("Session start", start_box)
+        self._start_box = start_box
         card.body().addLayout(form)
+        card.body().addWidget(self._build_dump_panel())
 
         actions = QHBoxLayout()
         self.import_button = QPushButton("Import")
@@ -446,6 +557,71 @@ class ImportView(QWidget):
         card.body().addWidget(self.status_label)
         card.body().addWidget(self.error_label)
         return card
+
+    def _build_dump_panel(self) -> QWidget:
+        """The per-log table a watch dump gets instead of one start and label."""
+        panel = QWidget()
+        lay = QVBoxLayout(panel)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(8)
+        lay.addWidget(heading("Logs in this dump"))
+        self.dump_warnings_label = QLabel("")
+        self.dump_warnings_label.setWordWrap(True)
+        self.dump_warnings_label.setStyleSheet(f"color: {self.theme.c('warning')};")
+        self.dump_info_label = muted("")
+        self.dump_info_label.setWordWrap(True)
+        lay.addWidget(self.dump_warnings_label)
+        lay.addWidget(self.dump_info_label)
+
+        self.dump_table = QTableWidget(0, len(DUMP_COLUMNS))
+        self.dump_table.setObjectName("DataTable")          # theme.py's data-table styles
+        self.dump_table.setAlternatingRowColors(True)
+        self.dump_table.setHorizontalHeaderLabels(DUMP_COLUMNS)
+        self.dump_table.verticalHeader().setVisible(False)
+        self.dump_table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.dump_table.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.dump_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        header = self.dump_table.horizontalHeader()
+        header.setSectionResizeMode(QHeaderView.ResizeToContents)
+        header.setSectionResizeMode(COL_WARNINGS, QHeaderView.Stretch)
+        for col in (COL_START, COL_LABEL):            # sized to their editors: _fit_editor_columns
+            header.setSectionResizeMode(col, QHeaderView.Interactive)
+        self.dump_table.setMinimumHeight(140)
+        self.dump_table.itemChanged.connect(self._on_dump_item_changed)
+        self.dump_table.currentCellChanged.connect(self._on_dump_row_selected)
+        lay.addWidget(self.dump_table)
+
+        self.rate_label = muted(rate_caption())
+        lay.addWidget(self.rate_label)
+        start_row = QHBoxLayout()
+        self.dump_now_button = QPushButton("Set to now")
+        self.dump_now_button.setObjectName("GhostButton")
+        self.dump_now_button.setToolTip("The last log ends now; earlier logs stay back to back "
+                                        "before it, clear of existing sessions.")
+        self.dump_now_button.clicked.connect(self._on_dump_set_to_now)
+        start_row.addWidget(self.dump_now_button)
+        start_row.addWidget(muted("Starts are approximate: the watch doesn't record the time."), 1)
+        lay.addLayout(start_row)
+        self.dump_place_label = QLabel("")
+        self.dump_place_label.setWordWrap(True)
+        self.dump_place_label.setStyleSheet(f"color: {self.theme.c('warning')};")
+        self.dump_place_label.hide()
+        self.dump_hint_label = QLabel(OUTSIDE_HINT)
+        self.dump_hint_label.setWordWrap(True)
+        self.dump_hint_label.setStyleSheet(f"color: {self.theme.c('warning')};")
+        self.dump_hint_label.hide()
+        lay.addWidget(self.dump_place_label)
+        lay.addWidget(self.dump_hint_label)
+
+        # After an Import: one block per imported log with its timeline.
+        self.dump_results = QWidget()
+        self.dump_results_layout = QVBoxLayout(self.dump_results)
+        self.dump_results_layout.setContentsMargins(0, 0, 0, 0)
+        self.dump_results.hide()
+        lay.addWidget(self.dump_results)
+        self.dump_panel = panel
+        panel.hide()
+        return panel
 
     def _build_review(self) -> Card:
         card = Card()
@@ -484,7 +660,9 @@ class ImportView(QWidget):
     # -- public --------------------------------------------------------------
 
     def set_file(self, path) -> None:
-        """Use this capture file (the file picker calls it)."""
+        """Use this capture file (the file picker and a finished USB capture
+        call it). A watch dump gets the per-log table; any other log the
+        single start and label, as before."""
         self._path = Path(path)
         self.file_label.setText(self._path.name)
         self.file_label.setToolTip(str(self._path))
@@ -495,11 +673,16 @@ class ImportView(QWidget):
         self._analysis = None
         self.status_label.setText("")
         self.error_label.setText("")
+        self._load_dump() if log_dump.looks_like_dump(self._path) else self._clear_dump()
         self._maybe_analyze()
         self._update_controls()
 
     def start_ms(self) -> int | None:
         return self._start_ms
+
+    def dump_path(self) -> Path | None:
+        """The watch dump in the form, if one is loaded."""
+        return self._path if self._dump is not None else None
 
     def refresh_previous(self) -> None:
         self.previous_list.clear()
@@ -558,6 +741,8 @@ class ImportView(QWidget):
     def _on_ranges_changed(self, *_args) -> None:
         self._analysis = None
         self.error_label.setText("")
+        if self._dump is not None:
+            self._reset_dump_analyses()
         self._maybe_analyze()
         self._update_controls()
 
@@ -570,8 +755,16 @@ class ImportView(QWidget):
             self._pending = None
             self._set_busy(False)
             return
-        rid = self.worker.request_analysis(self._path, accel, gyro)
-        self._pending = ("analyze", rid)
+        if self._dump is not None:
+            if not self._dump.logs:
+                self._pending = None
+                self._set_busy(False)
+                return
+            rid = self.worker.request_dump_analysis(self._path, accel, gyro)
+            self._pending = ("dump-analyze", rid)
+        else:
+            rid = self.worker.request_analysis(self._path, accel, gyro)
+            self._pending = ("analyze", rid)
         self._set_busy(True)
 
     def _on_analyzed(self, rid: int, analysis) -> None:
@@ -588,6 +781,9 @@ class ImportView(QWidget):
         self._update_controls()
 
     def _on_import(self) -> None:
+        if self._dump is not None:
+            self._on_dump_import()
+            return
         accel, gyro = self._ranges()
         request = ImportRequest(
             accel_range_g=accel, gyro_range_dps=gyro, wearer=self.wearer.text(),
@@ -620,6 +816,8 @@ class ImportView(QWidget):
         self._set_busy(False)
         if kind == "analyze":
             self._analysis = None
+        if kind == "dump-analyze":
+            self._dump_analyses = {}
         self.error_label.setText(message)
         self._update_controls()
 
@@ -639,9 +837,10 @@ class ImportView(QWidget):
         if self._pending is not None:
             kind, rid = self._pending
             self.worker.cancel(rid)
-            if kind == "analyze":
+            if kind in ("analyze", "dump-analyze"):
                 self._pending = None
                 self._analysis = None
+                self._dump_analyses = {}
                 self._set_busy(False)
                 self._update_controls()
 
@@ -708,6 +907,13 @@ class ImportView(QWidget):
         self.cancel_button.setEnabled(busy)
 
     def _update_controls(self) -> None:
+        dump = self._dump is not None
+        self._form.setRowVisible(self._label_box, not dump)
+        self._form.setRowVisible(self._start_box, not dump)
+        self.dump_panel.setVisible(dump)
+        if dump:
+            self._update_dump_controls()
+            return
         accel, gyro = self._ranges()
         ready = (self._path is not None and accel is not None and gyro is not None
                  and self._analysis is not None and self._pending is None)
@@ -724,3 +930,324 @@ class ImportView(QWidget):
             self.start_edit.blockSignals(False)
             self.place_label.hide()
             self._update_range()
+
+    # -- watch dumps -----------------------------------------------------------
+
+    def _clear_dump(self) -> None:
+        self._dump = None
+        self._dump_analyses, self._dump_starts, self._dump_result = {}, {}, {}
+        self._dump_unticked = set()
+        self._clear_dump_results()
+        self.dump_table.setRowCount(0)
+        self.dump_place_label.hide()
+        self.dump_hint_label.hide()
+
+    def _load_dump(self) -> None:
+        self._clear_dump()
+        try:
+            res, _ = read_capture(lambda: log_dump.read_dump(self._path))
+        except CaptureError as e:
+            self.error_label.setText(f"{self._path.name}: {e}")
+            return
+        self._dump = res
+        self._mark_already_imported()
+        anchor = self._mtime_ms if self._mtime_ms is not None else self._now_ms()
+        starts = log_dump.default_starts(res.logs, anchor)
+        self._dump_starts = {log.number: s for log, s in zip(res.logs, starts)}
+        self.rate_label.setText(rate_caption())
+        self.dump_warnings_label.setText("\n".join(res.warnings))
+        self.dump_warnings_label.setVisible(bool(res.warnings))
+        info = [dump_summary(res)]
+        if res.ignored_lines:
+            info.append(f"{res.ignored_lines} other line{'s' if res.ignored_lines != 1 else ''} "
+                        "ignored (not readings)")
+        if res.empty_logs:
+            info.append(f"{res.empty_logs} empty log{'s' if res.empty_logs != 1 else ''} skipped")
+        self.dump_info_label.setText(" · ".join(info))
+        self._fill_dump_table()
+        self._check_dump_overlaps()
+        if not res.logs:
+            self.error_label.setText(f"{self._path.name}: no readings in this dump")
+
+    def _mark_already_imported(self) -> None:
+        """Logs whose file is already in imports.csv load as done: greyed
+        out, unticked, "already imported as session K" (K from the session
+        notes in the database). Unticked, they're never checked for
+        overlaps either -- their own session isn't one."""
+        try:
+            done = self.worker.imported_logs(self._dump)
+        except (OSError, csv.Error, CaptureImportError) as e:
+            logger.warning("can't read imports.csv to mark imported logs: %s", e)
+            return
+        if not done:
+            return
+        try:
+            by_sha = {s["sha256"]: s["id"] for s in db.list_imported_sessions(self._db_path)
+                      if s["sha256"]}
+        except sqlite3.Error as e:
+            logger.warning("can't list imported sessions: %s", e)
+            by_sha = {}
+        for n, sha in done.items():
+            sid = by_sha.get(sha)
+            self._dump_result[n] = (True, f"already imported as session {sid}" if sid is not None
+                                    else "already imported")
+
+    def _fill_dump_table(self) -> None:
+        t = self.dump_table
+        t.blockSignals(True)
+        t.setRowCount(len(self._dump.logs))
+        for r, log in enumerate(self._dump.logs):
+            check = QTableWidgetItem()
+            check.setData(Qt.UserRole, log.number)
+            check.setFlags(Qt.ItemIsUserCheckable | Qt.ItemIsEnabled | Qt.ItemIsSelectable)
+            check.setCheckState(Qt.Checked)
+            t.setItem(r, COL_IMPORT, check)
+            for col, text in ((COL_LOG, str(log.number)), (COL_DURATION, fmt_time(log.duration_ms)),
+                              (COL_ROWS, f"{log.rows:,}"), (COL_HR, "yes" if log.has_hr else "no"),
+                              (COL_WARNINGS, ""), (COL_RESULT, "")):
+                t.setItem(r, col, QTableWidgetItem(text))
+            edit = QDateTimeEdit(QDateTime.fromMSecsSinceEpoch(self._dump_starts[log.number]))
+            edit.setDisplayFormat("yyyy-MM-dd HH:mm:ss")
+            edit.setCalendarPopup(True)
+            edit.setToolTip("Approximate start: the watch doesn't record the time")
+            edit.dateTimeChanged.connect(lambda v, n=log.number: self._on_dump_start_edited(n, v))
+            t.setCellWidget(r, COL_START, edit)
+            label = QComboBox()
+            label.addItem("unlabeled", None)
+            for c in CLASSES:
+                label.addItem(c, c)
+            t.setCellWidget(r, COL_LABEL, label)
+        t.blockSignals(False)
+        self._refresh_dump_rows()
+        self._fit_editor_columns()
+
+    def _fit_editor_columns(self) -> None:
+        """Widen Approximate start and Label to their editors. Content-based
+        sizing doesn't count the cell's padding, which comes off the editor
+        and cut its text short ("2026-12-01 16:13:1", "unlabele")."""
+        t = self.dump_table
+        for col in (COL_START, COL_LABEL):
+            hints = [t.cellWidget(r, col).sizeHint().width() for r in range(t.rowCount())
+                     if t.cellWidget(r, col) is not None]
+            if hints:
+                t.setColumnWidth(col, max(hints) + 2 * DATA_TABLE_PAD_X + 2)   # + grid line
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        # The stylesheet may change the editors' size hints once they are shown.
+        super().showEvent(event)
+        if self._dump is not None:
+            self._fit_editor_columns()
+
+    def _blocked_reason(self, log) -> str | None:
+        """Why a log can't be imported now (too short, or the model can't read it)."""
+        if log.too_short:
+            return TOO_SHORT_TEXT
+        a = self._dump_analyses.get(log.number)
+        return a if isinstance(a, str) else None
+
+    def _refresh_dump_rows(self) -> None:
+        """Warnings, results and the Import checkbox of every row: a row that
+        can be imported is ticked unless the user unticked it; one that
+        can't (too short, unreadable, already imported) is unticked."""
+        t = self.dump_table
+        t.blockSignals(True)
+        for r, log in enumerate(self._dump.logs):
+            reason = self._blocked_reason(log)
+            warnings = [reason] if reason else []
+            if log.lost_lines:
+                warnings.append(log_dump.lost_lines_warning(log.lost_lines))
+            if not log.ended:
+                warnings.append("no end row: may be incomplete")
+            t.item(r, COL_WARNINGS).setText("; ".join(warnings))
+            t.item(r, COL_WARNINGS).setToolTip("; ".join(warnings))
+            ok, text = self._dump_result.get(log.number, (False, ""))
+            t.item(r, COL_RESULT).setText(text)
+            t.item(r, COL_RESULT).setToolTip(text)
+            importable = reason is None and not ok
+            check = t.item(r, COL_IMPORT)
+            flags = Qt.ItemIsUserCheckable | Qt.ItemIsSelectable
+            check.setFlags(flags | Qt.ItemIsEnabled if importable else flags)
+            if not importable:
+                check.setCheckState(Qt.Unchecked)
+            else:
+                check.setCheckState(Qt.Unchecked if log.number in self._dump_unticked
+                                    else Qt.Checked)
+            for col in (COL_START, COL_LABEL):
+                t.cellWidget(r, col).setEnabled(not ok)
+        t.blockSignals(False)
+
+    def _reset_dump_analyses(self) -> None:
+        self._dump_analyses = {}
+        self._refresh_dump_rows()
+
+    def checked_logs(self) -> list[int]:
+        """Numbers of the logs ticked for Import (and allowed to be)."""
+        out = []
+        for r in range(self.dump_table.rowCount()):
+            item = self.dump_table.item(r, COL_IMPORT)
+            if item.checkState() == Qt.Checked and item.flags() & Qt.ItemIsEnabled:
+                out.append(item.data(Qt.UserRole))
+        return out
+
+    def _log(self, number: int):
+        return next(log for log in self._dump.logs if log.number == number)
+
+    def _on_dump_item_changed(self, item: QTableWidgetItem) -> None:
+        if item.column() == COL_IMPORT:
+            if item.flags() & Qt.ItemIsEnabled:          # the user's own tick or untick
+                n = item.data(Qt.UserRole)
+                if item.checkState() == Qt.Checked:
+                    self._dump_unticked.discard(n)
+                else:
+                    self._dump_unticked.add(n)
+            self._check_dump_overlaps()
+            self._update_controls()
+
+    def _on_dump_row_selected(self, row: int, *_args) -> None:
+        if self._dump is None or not (0 <= row < len(self._dump.logs)):
+            return
+        log = self._dump.logs[row]
+        a = self._dump_analyses.get(log.number)
+        if a is not None and not isinstance(a, str):
+            self.show_review(review_from_analysis(a, f"{self._path.name} · log {log.number}"))
+
+    def _on_dump_start_edited(self, number: int, value: QDateTime) -> None:
+        self._dump_starts[number] = value.toMSecsSinceEpoch()
+        self._check_dump_overlaps()
+
+    def _set_dump_starts(self, starts: dict[int, int]) -> None:
+        self._dump_starts.update(starts)
+        for r, log in enumerate(self._dump.logs):
+            edit = self.dump_table.cellWidget(r, COL_START)
+            edit.blockSignals(True)
+            edit.setDateTime(QDateTime.fromMSecsSinceEpoch(int(self._dump_starts[log.number])))
+            edit.blockSignals(False)
+
+    def _on_dump_set_to_now(self) -> None:
+        """The whole dump, still back to back, ending now -- or earlier, clear
+        of existing sessions (place_session on the dump's total span)."""
+        if not self._dump or not self._dump.logs:
+            return
+        total = sum(log.duration_ms for log in self._dump.logs)
+        start, moved = place_session(total, self._now_ms(), self._spans())
+        starts = log_dump.default_starts(self._dump.logs, start + total)
+        self._set_dump_starts({log.number: s for log, s in zip(self._dump.logs, starts)})
+        self._check_dump_overlaps()
+        if moved:
+            self.dump_place_label.setText(f"Moved earlier to avoid overlapping {_sessions_text(moved)}")
+            self.dump_place_label.show()
+
+    def _check_dump_overlaps(self) -> None:
+        """Warn (don't block) when a ticked log overlaps a session, and when a
+        start is outside the Dashboard's range, as for a single file."""
+        if self._dump is None:
+            return
+        spans, now = self._spans(), self._now_ms()
+        msgs, outside = [], False
+        lo, hi = queries.resolve_range(DASHBOARD_RANGE, now)
+        for n in self.checked_logs():
+            start, duration = self._dump_starts[n], self._log(n).duration_ms
+            hits = overlapping(start, duration, spans, now)
+            if hits:
+                msgs.append(f"log {n} overlaps {_sessions_text(hits)}")
+            outside = outside or not (lo <= start < hi)
+        if msgs:
+            text = "; ".join(msgs)
+            self.dump_place_label.setText(f"{text[0].upper()}{text[1:]}. Import will still keep "
+                                          "them, but both will count on the Dashboard.")
+        self.dump_place_label.setVisible(bool(msgs))
+        self.dump_hint_label.setVisible(outside)
+
+    def _on_dump_analyzed(self, rid: int, analyses) -> None:
+        if self._pending != ("dump-analyze", rid):
+            return
+        self._pending = None
+        self._set_busy(False)
+        self._dump_analyses = dict(analyses)
+        self._refresh_dump_rows()
+        for r, log in enumerate(self._dump.logs):
+            if not isinstance(self._dump_analyses.get(log.number), (str, type(None))):
+                self.dump_table.selectRow(r)
+                self._on_dump_row_selected(r)
+                break
+        self._check_dump_overlaps()
+        self._update_controls()
+
+    def _on_dump_import(self) -> None:
+        accel, gyro = self._ranges()
+        base = dict(accel_range_g=accel, gyro_range_dps=gyro, wearer=self.wearer.text(),
+                    wrist=self.wrist.currentData(), orientation=self.orientation.currentData(),
+                    uploaded_by=self.uploaded_by.text(), notes=self.notes.text())
+        rows = {self.dump_table.item(r, COL_IMPORT).data(Qt.UserRole): r
+                for r in range(self.dump_table.rowCount())}
+        requests = {n: ImportRequest(**base,
+                                     label=self.dump_table.cellWidget(rows[n], COL_LABEL).currentData(),
+                                     started_at_ms=self._dump_starts[n])
+                    for n in self.checked_logs()}
+        self.error_label.setText("")
+        self.status_label.setText("")
+        for n in requests:
+            self._dump_result.pop(n, None)
+        rid = self.worker.request_dump_import(self._path, requests)
+        self._pending = ("dump-import", rid)
+        self._set_busy(True)
+        self.cancel_button.hide()             # a dump import can't be cancelled
+        self._update_controls()
+
+    def _on_dump_imported(self, rid: int, outcome) -> None:
+        if self._pending != ("dump-import", rid):
+            return
+        self._pending = None
+        self._set_busy(False)
+        if isinstance(outcome, DumpRefusal):
+            for n, why in outcome.problems.items():
+                self._dump_result[n] = (False, f"would be refused: {why}")
+            self.error_label.setText(outcome.message[:1].upper() + outcome.message[1:])
+        else:
+            ok = [o for o in outcome if o.result is not None]
+            bad = [o for o in outcome if o.result is None]
+            for o in ok:
+                self._dump_result[o.number] = (True, f"imported as session {o.result.session_id}")
+                self._add_dump_result(o)
+            for o in bad:
+                self._dump_result[o.number] = (False, f"failed: {o.error}")
+            self.status_label.setText(f"Imported {len(ok)} of {len(outcome)} "
+                                      f"log{'s' if len(outcome) != 1 else ''}.")
+            if bad:
+                self.error_label.setText("; ".join(f"Log {o.number} failed: {o.error}" for o in bad)
+                                         + ". It can be imported again.")
+            if ok:
+                last = ok[-1].result
+                self.show_review(review_from_analysis(last.analysis, Path(last.stored_path).name))
+                self.refresh_previous()
+                self.data_changed.emit()
+        self._refresh_dump_rows()
+        self._check_dump_overlaps()
+        self._update_controls()
+
+    def _add_dump_result(self, outcome) -> None:
+        res = outcome.result
+        title = muted(f"Log {outcome.number} · session {res.session_id} · "
+                      f"{Path(res.stored_path).name}")
+        title.setToolTip(res.stored_path)
+        chart = TimelineChart(self.theme)
+        chart.set_segments(res.analysis.segments)
+        self.dump_results_layout.addWidget(title)
+        self.dump_results_layout.addWidget(chart)
+        self.dump_results.show()
+
+    def _clear_dump_results(self) -> None:
+        while self.dump_results_layout.count():
+            w = self.dump_results_layout.takeAt(0).widget()
+            if w is not None:
+                w.deleteLater()
+        self.dump_results.hide()
+
+    def _update_dump_controls(self) -> None:
+        accel, gyro = self._ranges()
+        needs_ranges = accel is None or gyro is None
+        self.why_label.setText(WHY_TEXT)
+        self.why_label.setVisible(needs_ranges and bool(self._dump.logs))
+        self.import_button.setEnabled(not needs_ranges and bool(self._dump_analyses)
+                                      and self._pending is None and bool(self.checked_logs()))
+        self.dump_now_button.setEnabled(bool(self._dump.logs) and self._pending is None)

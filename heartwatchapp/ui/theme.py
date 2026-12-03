@@ -64,6 +64,7 @@ RADIUS_CONTROL = 8
 PAD_CONTENT = 20
 SCROLLBAR_SIZE = 10      # px, track thickness
 SCROLLBAR_HANDLE_MIN = 24  # px, shortest handle
+DATA_TABLE_PAD_X = 6      # px, a data-table cell's left/right padding (comes off a cell's editor)
 
 
 def rgba(hex_color: str, alpha: float) -> str:
@@ -99,9 +100,30 @@ class Theme:
             "Still": self.c("still"),   # the v2 model's class; never remapped
         }.get(activity, self.c("text_muted"))
 
+    # -- data tables --------------------------------------------------------
+    def table_colors(self) -> dict[str, str]:
+        """The colors of a data table (a QTableWidget named "DataTable", such
+        as the dump table in Import & review), all existing tokens. The
+        stylesheet uses these; test_theme checks their contrast."""
+        t = self.tokens
+        return {
+            "base": t["surface_1"],
+            "alternate": t["surface_2"],          # every other row
+            "text": t["text"],
+            "header_bg": t["bg"],
+            "header_text": t["text"],             # text_muted on bg is below 4.5 in light
+            "grid": t["border"],
+            "selection_bg": t["accent_soft"],
+            "selection_text": t["text"],
+            "disabled_text": t["text_muted"],     # a row that can't be imported
+            "check_border": t["text_muted"],      # an unticked box
+            "checked": t["accent"],               # a ticked box, filled
+        }
+
     # -- global QSS -------------------------------------------------------
     def stylesheet(self) -> str:
         t = self.tokens
+        dt = self.table_colors()
         return f"""
         * {{
             font-family: {FONT_FAMILY};
@@ -221,6 +243,52 @@ class Theme:
             border: none;
             padding: 6px 4px;
             font-size: 11px;
+        }}
+        /* --- Data tables (objectName "DataTable"; the dump table): a solid
+           surface with striped rows, so they read in both themes. --- */
+        QTableWidget#DataTable {{
+            background: {dt['base']};
+            alternate-background-color: {dt['alternate']};
+            color: {dt['text']};
+            gridline-color: {dt['grid']};
+            border: 1px solid {dt['grid']};
+            border-radius: {RADIUS_CONTROL}px;
+            selection-background-color: {dt['selection_bg']};
+            selection-color: {dt['selection_text']};
+        }}
+        QTableWidget#DataTable::item {{ padding: 4px {DATA_TABLE_PAD_X}px; }}
+        QTableWidget#DataTable::item:selected {{
+            background: {dt['selection_bg']};
+            color: {dt['selection_text']};
+        }}
+        QTableWidget#DataTable::item:disabled {{ color: {dt['disabled_text']}; }}
+        QTableWidget#DataTable QHeaderView::section {{
+            background: {dt['header_bg']};
+            color: {dt['header_text']};
+            font-size: 11px;
+            font-weight: 500;
+            border: none;
+            border-bottom: 1px solid {dt['grid']};
+            padding: 6px;
+        }}
+        QTableWidget#DataTable QTableCornerButton::section {{
+            background: {dt['header_bg']};
+            border: none;
+        }}
+        QTableWidget#DataTable::indicator {{
+            width: 14px;
+            height: 14px;
+            border: 1px solid {dt['check_border']};
+            border-radius: 3px;
+            background: {dt['base']};
+        }}
+        QTableWidget#DataTable::indicator:checked {{
+            background: {dt['checked']};
+            border: 1px solid {dt['checked']};
+        }}
+        QTableWidget#DataTable::indicator:disabled {{
+            border: 1px dashed {dt['check_border']};
+            background: {dt['alternate']};
         }}
         QDialog {{ background: {t['bg']}; }}
         QComboBox {{

@@ -17,6 +17,12 @@ wearer, wrist, orientation, who uploaded it, notes, an optional label) and:
        labels and model_version;
   vi.  puts the new imports.csv in place (os.replace).
 
+Two log formats (`format=`): "esp-idf-legacy" (the default, below) and
+"esp-dump-v0", one log of the watch's USB dump (ml/log_dump.py; a whole
+dump goes through ml/dump_import.py). Only step i's reading differs: a
+dump log's times come from its log numbers at log_dump.DUMP_RATE_HZ, and
+its heart rate from the HR column of its rows.
+
 It is all or nothing: if any step fails, the earlier ones are undone in
 reverse order -- no orphan file, no half session, no bad manifest row --
 and the error is one line (CaptureImportError; a log that can't be read or
@@ -54,13 +60,14 @@ import numpy as np
 
 from .. import config
 from . import spec
-from .capture_analysis import CaptureAnalysis, CaptureError, analyze_capture, read_capture
+from .capture_analysis import CaptureAnalysis, CaptureError, analyze, analyze_capture, read_capture
 from .inference import CLASSES
-from .manifest import ALL_COLUMNS, UNLABELED, file_sha256, load_manifest
+from .log_dump import DUMP_FORMAT, read_log_file
+from .manifest import ALL_COLUMNS, FORMATS, UNLABELED, file_sha256, load_manifest
 
 WRISTS = ("left", "right", "unknown")
 ORIENTATIONS = ("top-of-wrist", "underside", "unknown")
-FORMAT = "esp-idf-legacy"
+FORMAT = "esp-idf-legacy"                 # the default; FORMATS lists every one
 IMPORTS_MANIFEST = "imports.csv"
 _TMP_SUFFIX = ".tmp-import"
 # E (1827709) heartrate: (stable) Heart rate:  65 BPM   (also "65.5", or no "(stable)")
@@ -234,33 +241,79 @@ def _write_rows(path: Path, header: list[str], rows: list[dict]) -> None:
 
 # ---------------------------------------------------------------- import
 
+def _analyze_and_check(source: Path, request: ImportRequest, classifier, format: str,
+                       manifests: list[Path], root: Path):
+    """Steps i-ii, in memory only: (analysis, hr_ts, hr_bpm), or CaptureError."""
+    # i. analyze in memory
+    if format == DUMP_FORMAT:
+        rec = read_capture(lambda: read_log_file(source, accel_range_g=request.accel_range_g,
+                                                 gyro_range_dps=request.gyro_range_dps,
+                                                 label=request.label))
+        analysis = analyze(rec, classifier)
+        # HR comes from the rows themselves (0 = no reading, dropped below).
+        hr_ts, hr_bpm = rec.ts_ms.copy(), rec.meta["heartrate"].astype(np.float64)
+    else:
+        analysis = analyze_capture(source, request.accel_range_g, request.gyro_range_dps, classifier,
+                                   label=request.label)
+        hr_ts, hr_bpm = read_capture(lambda: read_heart_rate(source))
+
+    # ii. duplicate check, against both manifests
+    _check_not_imported(analysis.recording.meta["sha256"], manifests, root)
+    return analysis, hr_ts, hr_bpm
+
+
+def _check_format(format: str) -> None:
+    if format not in FORMATS:
+        raise CaptureImportError(f"format {format!r} must be one of {', '.join(FORMATS)}")
+
+
+def check_capture(source: str | Path, request: ImportRequest, *, classifier,
+                  repo_root: str | Path = config.REPO_ROOT, captures_dir: str | Path | None = None,
+                  tracked_manifest: str | Path | None = None,
+                  format: str = FORMAT) -> CaptureAnalysis:
+    """Everything import_capture() checks before its first write (the form
+    values, reading and classifying the file, the duplicate check), with
+    nothing written. CaptureError (one line) if the import would be refused."""
+    root = Path(repo_root).resolve()
+    _validate(request)
+    _check_format(format)
+    cap_dir = _resolve_captures_dir(captures_dir, root)
+    tracked = Path(tracked_manifest) if tracked_manifest is not None else config.manifest_path()
+    analysis, _, _ = _analyze_and_check(Path(source), request, classifier, format,
+                                        [tracked, cap_dir / IMPORTS_MANIFEST], root)
+    return analysis
+
+
 def import_capture(source: str | Path, request: ImportRequest, *, classifier, writer,
                    repo_root: str | Path = config.REPO_ROOT, captures_dir: str | Path | None = None,
                    tracked_manifest: str | Path | None = None,
-                   before_commit: Callable[[], None] | None = None) -> ImportResult:
+                   before_commit: Callable[[], None] | None = None,
+                   format: str = FORMAT) -> ImportResult:
     """Analyze one capture log and keep it (see the module docstring).
     `writer` is the app's DatabaseWriter (tests: one on a scratch DB).
     `captures_dir` defaults to config.captures_dir(), `tracked_manifest` to
     config.manifest_path(). Raises CaptureError (one line) and keeps
     nothing if anything fails. `before_commit` is called after steps i-ii,
     just before the first write (step iii); it may raise ImportCancelled
-    (the view's Cancel), which leaves nothing to undo."""
+    (the view's Cancel), which leaves nothing to undo.
+
+    `format`: "esp-idf-legacy" (default) or "esp-dump-v0" -- one log of a
+    watch dump (ml/log_dump.py), read at log_dump.DUMP_RATE_HZ, heart rate
+    taken from its rows. Only the reading differs; every later step is
+    the same, and the imports.csv row records the format."""
     root = Path(repo_root).resolve()
     source = Path(source)
     _validate(request)
+    _check_format(format)
     cap_dir = _resolve_captures_dir(captures_dir, root)
     tracked = Path(tracked_manifest) if tracked_manifest is not None else config.manifest_path()
     imports = cap_dir / IMPORTS_MANIFEST
 
-    # i. analyze in memory
-    analysis = analyze_capture(source, request.accel_range_g, request.gyro_range_dps, classifier,
-                               label=request.label)
-    hr_ts, hr_bpm = read_capture(lambda: read_heart_rate(source))
+    # i.-ii. analyze in memory, then the duplicate check
+    analysis, hr_ts, hr_bpm = _analyze_and_check(source, request, classifier, format,
+                                                 [tracked, imports], root)
     rec = analysis.recording
     sha = rec.meta["sha256"]
-
-    # ii. duplicate check, against both manifests
-    _check_not_imported(sha, [tracked, imports], root)
 
     # Everything that will be written, worked out before anything is.
     t0, t_last = int(rec.ts_ms[0]), int(rec.ts_ms[-1])
@@ -294,7 +347,7 @@ def import_capture(source: str | Path, request: ImportRequest, *, classifier, wr
         "uploaded_by": request.uploaded_by.strip(), "commit": "", "firmware": request.firmware,
         "accel_range_g": _fmt_number(request.accel_range_g),
         "gyro_range_dps": _fmt_number(request.gyro_range_dps), "use": "exclude",
-        "notes": " ".join(request.notes.split()), "sha256": sha, "format": FORMAT,
+        "notes": " ".join(request.notes.split()), "sha256": sha, "format": format,
     }
     header, rows = _read_rows(imports)
 

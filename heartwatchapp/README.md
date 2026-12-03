@@ -67,6 +67,18 @@ can't be imported twice. Imports are always `use=exclude`, so they never
 change the next trained model. **Commit an imported file and its
 `imports.csv` row together.** [Details](docs/activity_model.md#import--review-in-detail).
 
+**From the watch over USB:** the card at the top captures the watch's log
+dump (pick the port, **Capture serial logs**, then press the watch's dump
+buttons). The raw dump is saved straight away to
+`HeartWatch/test/captures/dumps/` -- even if you press Stop, because a dump
+clears the watch -- and opens in the form as a table, one row per log:
+tick the logs to import, check each **approximate start** (the watch keeps
+no time) and label, set the ranges and wearer, then **Import**. Every ticked
+log is checked first; if any would be refused, nothing is written. Logs
+under 15 s can't be imported. Timing assumes `DUMP_RATE_HZ` readings per
+second, a placeholder until it's measured.
+[Details](docs/activity_model.md#log-dumps-in-the-app).
+
 ### Dashboard, Sessions and summaries
 
 The Dashboard covers the last 7 days (today plus the 6 before it): heart
@@ -248,6 +260,7 @@ heartwatchapp/
 | 4 | "Ask about your data" bar — keyword parser + local model fill a form; Python answers | done (v1.1: typos, session summary, activity breakdown, evidence check, suggestions) |
 | 5 | SQLite integration | done: Dashboard, Sessions and the Ask bar read through `data/queries.py` |
 | — | Activity model + Import & review | done: imported sessions carry real `har-cnn-v2-magnitude` predictions (Still/Walking) |
+| — | USB log dump → sessions | done, timing provisional: capture, save, per-log review and import work end to end; `DUMP_RATE_HZ` is a placeholder (10) until measured on the watch |
 | 6 | BLE stream from the ESP32-S3 + live predictions in the Live Monitor | not started (still `DummySource`) |
 | — | Session summaries | done: plain by default; AI phrasing with `HEARTWATCH_SUMMARY_MODE=llm` |
 

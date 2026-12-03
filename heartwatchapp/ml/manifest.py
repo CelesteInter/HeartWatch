@@ -38,6 +38,7 @@ from pathlib import Path
 
 from . import spec
 from .inference import CLASSES
+from .log_dump import DUMP_FORMAT, read_log_file
 from .recording import Recording, from_legacy_capture
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -48,7 +49,8 @@ USES = ("train", "exclude")
 # Optional columns: a manifest without them is still valid.
 OPTIONAL_COLUMNS = ("sha256", "format")
 ALL_COLUMNS = COLUMNS + OPTIONAL_COLUMNS
-FORMATS = ("esp-idf-legacy",)
+# esp-dump-v0: one log of a watch dump, as the dump import stores it (ml/log_dump.py).
+FORMATS = ("esp-idf-legacy", DUMP_FORMAT)
 # The label of a capture with no single activity; only allowed with use=exclude.
 UNLABELED = "unlabeled"
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -179,8 +181,13 @@ def load_recording(entry: CaptureEntry, repo_root: str | Path = REPO_ROOT) -> Re
     (it always wins over the file name) and the manifest's sensor ranges.
     meta["manifest"] holds the row. An `unlabeled` row gives label None."""
     label = None if entry.label == UNLABELED else entry.label
-    rec = from_legacy_capture(Path(repo_root) / entry.path, label,
-                              accel_range_g=entry.accel_range_g,
-                              gyro_range_dps=entry.gyro_range_dps)
+    if entry.format == DUMP_FORMAT:   # read at log_dump.DUMP_RATE_HZ
+        rec = read_log_file(Path(repo_root) / entry.path, label=label,
+                            accel_range_g=entry.accel_range_g,
+                            gyro_range_dps=entry.gyro_range_dps)
+    else:                             # esp-idf-legacy, or not recorded
+        rec = from_legacy_capture(Path(repo_root) / entry.path, label,
+                                  accel_range_g=entry.accel_range_g,
+                                  gyro_range_dps=entry.gyro_range_dps)
     rec.meta["manifest"] = dataclasses.asdict(entry)
     return rec

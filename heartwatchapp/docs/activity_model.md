@@ -187,7 +187,8 @@ To save a dump, open a serial monitor that logs to a file (for example
 `pio device monitor -b 115200 | tee Walking_20261110_01.txt`), then press
 button 1 twice, wait until the lines stop, and close it. Boot messages and
 other log lines in the file are fine; they're skipped and counted. One
-recording per file: a dump printed twice into the same file is refused.
+recording per file: `from_log_dump` refuses a dump printed twice into the
+same file (the app instead warns that the log numbers started again).
 
 Name each file `<Activity>_<YYYYMMDD>_<NN>.txt`, e.g.
 `Sitting_20261110_03.txt`. The activity (spelled exactly as in `CLASSES`:
@@ -209,10 +210,106 @@ rec = recording.from_log_dump("Walking_20261110_01.txt", rate_hz=50,
                               accel_range_g=2, gyro_range_dps=250)
 ```
 
-**This is a Python API only.** Import & review and `predict_capture` can't
-read this format yet (they read only the old ESP-IDF log format), and
-`from_log_dump` has only been tested on synthetic dumps, never on a real
-one.
+`from_log_dump` is the older Python API and is unchanged. The app reads
+dumps with `ml/log_dump.py`, below.
+
+## Log dumps in the app
+
+**Capture.** In Import & review, pick the watch's port and press
+**Capture serial logs**, then press the watch's dump buttons. The app reads
+until the port goes quiet (or you press **Stop**), and **saves the raw dump
+at once** -- also when you pressed Stop, since a dump clears the watch's
+memory and the file is then the only copy. With nothing captured, nothing is
+saved and the retry prompt shows. If the save fails (a full disk, say), a
+dialog gives the reason and the lines stay in the app's memory until the
+next capture: keep the app open, fix the cause and capture again.
+
+**Where raw dumps go:** `HeartWatch/test/captures/dumps/<YYYYMMDD-HHMMSS>_dump_<sha8>.txt`
+(under `HEARTWATCH_CAPTURES_DIR` if that's set). The time is when the
+capture finished, and it's also the file's modified time. A dump is never
+overwritten: the same bytes again give the same file, different bytes under
+a taken name are an error. The capture panel's status line names the file
+(hover for the full path), and a new capture replaces the one in the form;
+older dumps stay in `dumps/` and can be picked with **Choose file…**. A
+saved dump file is recognised by its reading lines, so picking one by hand
+works the same way.
+
+**The format.** One reading per line:
+`I (<print ms>) esp: log<N>: ax: …, ay: …, az: …, gx: …, gy: …, gz: …, heartrate: <bpm>`.
+
+- `log<N>` is the reading's place in the watch's memory. It starts at
+  `log0` and keeps counting across the logs of one dump; each log's
+  **end row** (all seven values 0) takes a number of its own.
+  (`origin/final-integration` keeps one log per dump.)
+- `I (<print ms>)` is when the line was printed during the dump, so it's
+  ignored.
+- `heartrate` 0 means no reading. On `main`'s firmware the printed heart
+  rate tops out at 75 bpm.
+- Anything else -- boot text, other ESP-IDF lines, the task watchdog's
+  backtrace that `main`'s firmware prints into dumps -- is ignored and
+  counted. Colour codes are stripped; bad bytes are replaced, not fatal.
+
+**Splitting.** A dump is cut into logs at its end rows. A run of end rows
+with no readings between them is an empty log and is skipped (and counted).
+Times come from the log numbers: `t_ms = (N - first N of the log) × 1000 /
+DUMP_RATE_HZ`, so a line lost over USB stays a gap in time instead of
+squeezing the log shorter.
+
+**Warnings**, shown above the table:
+
+| Warning | Means |
+|---|---|
+| The start of the dump may have been missed | the first reading isn't `log0`: the capture started late |
+| The last log may be incomplete | the dump ends without an end row (stopped early, or cut off) |
+| N lines were lost over USB | log numbers skip; the readings are missing, the time isn't |
+| Log numbers started again N times | the capture holds more than one dump |
+
+Per log, the table also says `no end row: may be incomplete`, how many of
+its lines were lost, and **too short for an activity reading** for a log
+under 15 s (5 s trimmed at each end plus one 5 s window). A too-short log
+is shown unticked and can't be imported.
+
+**The rate: `DUMP_RATE_HZ = 10` is a placeholder.** It's defined once, in
+`ml/log_dump.py` (`TODO(rate check)`), and everything reads it from there:
+durations, the timeline, the too-short cut and the caption under the table
+("Timing assumes 10 readings per second."). The firmware samples in a loop
+(`vTaskDelay(10 ms)` plus the work in between), not on a timer, so the real
+rate has to be measured -- the older ESP-IDF captures ran at 59 to 112 Hz.
+It gets replaced by a stopwatch-measured value before real imports count.
+Until then, every duration from a dump is only as right as that constant.
+
+**Sensor ranges** aren't in the dump. The firmware never sets them, so the
+sensor runs at its power-on defaults, ±2 g and ±250 °/s, and Import &
+review still asks for both.
+
+**Approximate starts.** The watch doesn't record the time either. Each
+log's start is prefilled so the **last log ends when the capture finished**
+(the dump file's modified time) and the earlier logs sit back to back
+before it. Each start can be edited in the table; **Set to now** keeps them
+back to back and ends the last one now, clear of existing sessions; a log
+that overlaps a session gets a warning.
+
+**Import.** Tick the logs to import and give each a label (default
+unlabeled). Import first checks **every** ticked log (duplicate, readable,
+long enough); if any would be refused, **nothing is written** and the reason
+shows on that log's row. Otherwise each log is imported on its own: its own
+file `HeartWatch/test/captures/<YYYYMMDD-HHMMSS>_<wearer>_<sha8>.txt`, its
+own `imports.csv` row (`format` = `esp-dump-v0`) and its own session. Each
+row then shows its result, and each imported log gets a timeline. If one log
+fails partway, the others stay imported and the failed one can be imported
+again; there's no "un-import", and importing the same log twice is refused.
+`ml/captures.csv` accepts `esp-dump-v0` files the same way as the old
+format.
+
+**Already-imported logs.** Whenever a dump loads -- captured, picked by
+hand, or reloaded after a theme switch -- each log's own file hash is
+looked up in `imports.csv`. A log that's there loads greyed out and
+unticked, with Result "already imported as session K" (K from the session
+it made), and it isn't checked for overlaps, so its own session never shows
+as a clash. It matches by the log's content, so the same log in a different
+dump file or a second capture of the same dump is caught too. A duplicate
+that's only in the tracked `ml/captures.csv` still loads ticked; the
+pre-flight check then refuses it and nothing is written.
 
 ## Import & review in detail
 
