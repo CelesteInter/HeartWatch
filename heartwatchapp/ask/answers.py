@@ -33,6 +33,7 @@ from ..data.queries import (
     MetricRequest,
     MetricResult,
 )
+from ..data.dump_sessions import HR_CAP_NOTE
 from ..data.stats import format_duration_words
 from . import suggest, vocab
 
@@ -242,6 +243,12 @@ def reply_text(request: MetricRequest, result: MetricResult) -> str:
     return f"You recorded {duration} in total {over}."
 
 
+def _breakdown_name(label: str) -> str:
+    """An activity as named in a breakdown list: lower case, and Still
+    spelled out as "still (not moving)" so it can't read as the adverb."""
+    return "still (not moving)" if label == "Still" else label.lower()
+
+
 def breakdown_text(range_name: str, breakdown: ActivityBreakdown) -> str:
     """Total activity time, then each activity, most time first, with its
     share. Same items, order and percentages as the Dashboard's card."""
@@ -250,9 +257,12 @@ def breakdown_text(range_name: str, breakdown: ActivityBreakdown) -> str:
     lead = BREAKDOWN_LEADS[range_name]
     total = format_duration_words(sum(seconds for _, seconds in breakdown.items))
     if len(breakdown.items) == 1:
+        if breakdown.items[0][0] == "Still":
+            # Handoff 19: "all of it still" read as "it's all still there".
+            return f"{lead} you weren't moving: all {total} of activity readings were Still."
         return f"{lead} you recorded {total} of activity, all of it {breakdown.items[0][0].lower()}."
     parts = ", ".join(
-        f"{label.lower()} {format_duration_words(seconds)} ({pct}%)"
+        f"{_breakdown_name(label)} {format_duration_words(seconds)} ({pct}%)"
         for (label, seconds), pct in zip(breakdown.items, breakdown.percentages())
     )
     return f"{lead} you recorded {total} of activity: {parts}."
@@ -278,5 +288,12 @@ def summary_text(lead: str, plain: str, caveat: str | None) -> str:
 
 def caption(result: MetricResult | ActivityBreakdown) -> str | None:
     """The Dashboard's simulated-predictions caption, by the same rule
-    (`simulated` is set only when activity windows were used)."""
-    return SIMULATED_CAPTION if result.simulated else None
+    (`simulated` is set only when activity windows were used), and the
+    heart-rate note when a dump session fed a heart-rate answer
+    (MetricResult.hr_capped; data/dump_sessions.py)."""
+    parts = []
+    if result.simulated:
+        parts.append(SIMULATED_CAPTION)
+    if getattr(result, "hr_capped", False):
+        parts.append(HR_CAP_NOTE)
+    return " ".join(parts) or None

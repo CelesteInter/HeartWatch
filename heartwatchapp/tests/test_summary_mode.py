@@ -23,6 +23,7 @@ from PySide6.QtWidgets import QApplication, QLabel  # noqa: E402
 
 from .. import config  # noqa: E402
 from ..data import stats  # noqa: E402
+from ..llm import prompts, validate  # noqa: E402
 from ..ui import sessions  # noqa: E402
 from ..ui.theme import Theme  # noqa: E402
 
@@ -145,6 +146,83 @@ class SummaryCardModeTests(unittest.TestCase):
         dialog, worker, _texts = self._open("llm", UNSUMMARIZABLE)
         self.assertEqual(worker.requests, [])
         self.assertIn(sessions.NOT_ENOUGH_DATA_TEXT, dialog._summary_label.text())
+
+
+class SummaryModeSettingTests(unittest.TestCase):
+    """Handoff 19: HEARTWATCH_SUMMARY_MODE stays the one setting, plain or
+    llm, with no second spelling."""
+
+    def test_the_two_modes_are_plain_and_llm(self) -> None:
+        self.assertEqual(config.SUMMARY_MODES, ("plain", "llm"))
+
+    def test_ai_is_not_a_synonym_for_llm(self) -> None:
+        config._warned_summary_modes.discard("ai")
+        with self.assertLogs("heartwatch.llm", level="WARNING"):
+            self.assertEqual(config.summary_mode({config.SUMMARY_MODE_ENV_VAR: "ai"}), "plain")
+
+
+# Handoff 19: the session facts the AI reads. A capture.txt-shaped session
+# (1 min 15 s, all Still, heart rate 65 avg / 66 peak, peak in the trimmed
+# edge so no "occurred during" line) and a walk with a still stretch.
+ALL_STILL = {
+    "session_id": 3,
+    "label": None,
+    "duration_s": 75.0,
+    "avg_hr": 65.2,
+    "max_hr": 66,
+    "hr_sample_count": 70,
+    "activity_seconds": {"Still": 60.0},
+    "peak_hr_activity": None,
+    "prediction_count": 12,
+    "low_confidence_count": 0,
+}
+WALK_THEN_STILL = {
+    **ALL_STILL,
+    "duration_s": 445.0,
+    "max_hr": 75,
+    "activity_seconds": {"Walking": 325.0, "Still": 120.0},
+    "peak_hr_activity": "Walking",
+    "prediction_count": 89,
+}
+
+
+class SummaryFactWordingTests(unittest.TestCase):
+    """Still must read as an activity meaning "not moving" (not the adverb
+    "still"), and the session length as a length, not an event."""
+
+    def lines(self, session_stats: dict) -> list[str]:
+        return prompts.render_session_summary_prompt(session_stats).splitlines()
+
+    def test_all_still_session_facts(self) -> None:
+        self.assertEqual(
+            self.lines(ALL_STILL)[:-1],
+            [
+                "Total session length: 1 minute 15 seconds",
+                "Average heart rate: 65 bpm",
+                "Peak heart rate: 66 bpm",
+                "Time Still (not moving): 1 minute",
+            ],
+        )
+
+    def test_walking_keeps_its_line_and_still_is_explained(self) -> None:
+        lines = self.lines(WALK_THEN_STILL)
+        self.assertIn("Time Walking: 5 minutes 25 seconds", lines)
+        self.assertIn("Time Still (not moving): 2 minutes", lines)
+        self.assertIn("Peak heart rate: 75 bpm", lines)
+        self.assertIn("Peak heart rate occurred during: Walking", lines)
+
+    def test_no_line_starts_with_the_old_session_length_wording(self) -> None:
+        self.assertFalse([line for line in self.lines(ALL_STILL)
+                          if line.startswith("Session length")])
+
+    def test_the_instruction_line_still_has_no_digits(self) -> None:
+        self.assertNotRegex(self.lines(ALL_STILL)[-1], r"\d")
+
+    def test_the_checker_still_accepts_a_correct_still_summary(self) -> None:
+        # The checker is unchanged; a true summary of the new facts passes.
+        text = ("The session lasted 1 minute 15 seconds. You were still for 1 minute. "
+                "Average heart rate was 65 bpm and the peak was 66 bpm.")
+        self.assertTrue(validate.validate_summary(text, ALL_STILL).passed)
 
 
 if __name__ == "__main__":

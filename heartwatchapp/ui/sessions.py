@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
 
 from .. import config
 from ..data import db, queries, stats
+from ..data.dump_sessions import HR_CAP_NOTE
 from ..llm.worker import LlmWorker
 from .charts import _CanvasHost
 from .theme import Theme
@@ -46,7 +47,20 @@ GENERATING_TEXT = "Generating summary…"
 # predictions yet. Worded to be true for all three.
 NOT_ENOUGH_DATA_TEXT = "Not enough data for a generated summary yet."
 
+# After a watch-dump session's Avg / Peak BPM in the table; the note under
+# the table starts with the same mark.
+HR_CAP_MARK = " *"
+
 logger = logging.getLogger("heartwatch.llm")
+
+
+def _note(text: str):
+    """A muted, word-wrapped note. Always placed inside a Card: muted text
+    on a card's surface passes WCAG AA in both themes (tests/test_theme.py's
+    contrast helper; see tests/test_demo_polish.py)."""
+    label = muted(text)
+    label.setWordWrap(True)
+    return label
 
 
 def _format_dt(ts_ms: int | None) -> str:
@@ -135,8 +149,11 @@ class SessionsView(QWidget):
         table.setSelectionBehavior(QTableWidget.SelectRows)
         table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         for row_idx, s in enumerate(sessions):
-            avg_bpm = f"{s['avg_bpm']:.0f}" if s["avg_bpm"] is not None else "--"
-            peak_bpm = f"{s['peak_bpm']:.0f}" if s["peak_bpm"] is not None else "--"
+            # A watch-dump session's heart rate is capped (data/dump_sessions.py):
+            # mark its numbers, and explain the mark under the table.
+            mark = HR_CAP_MARK if s.get("hr_capped") else ""
+            avg_bpm = f"{s['avg_bpm']:.0f}{mark}" if s["avg_bpm"] is not None else "--"
+            peak_bpm = f"{s['peak_bpm']:.0f}{mark}" if s["peak_bpm"] is not None else "--"
             values = [
                 _format_dt(s["started_at"]),
                 _format_duration(s["duration_s"]),
@@ -154,6 +171,8 @@ class SessionsView(QWidget):
         )
         card.body().addWidget(heading(f"{len(sessions)} session(s) · double-click for detail"))
         card.body().addWidget(table)
+        if any(s.get("hr_capped") for s in sessions):
+            card.body().addWidget(_note(f"{HR_CAP_MARK.strip()} {HR_CAP_NOTE}"))
         self._content.addWidget(card, 1)
 
     def _open_detail(self, session_id: int) -> None:
@@ -327,6 +346,11 @@ class SessionDetailDialog(QDialog):
             caveat_label = muted(caveat)
             caveat_label.setWordWrap(True)
             card.body().addWidget(caveat_label)
+        # Likewise the heart-rate note for a watch-dump session: app-written,
+        # under whichever summary (plain or AI) ends up on screen.
+        hr_note = stats.hr_cap_note(session_stats)
+        if hr_note:
+            card.body().addWidget(_note(hr_note))
 
         if config.summary_mode() == config.SUMMARY_MODE_PLAIN:
             # The plain summary IS the summary here, so there's no

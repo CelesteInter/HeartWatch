@@ -93,16 +93,22 @@ class DashboardMatchesQueriesTests(DashboardViewCase):
             self.cards(view),
             {
                 "Heart rate": f"{run('avg_hr').value:.0f}",
-                "Active time": f"{run('total_time').value / 60:.0f}",
+                # Handoff 19: movement time (Walking, Running) from real
+                # predictions only; the demo session's are simulated.
+                "Active time": dashboard.EMPTY_VALUE
+                if queries.active_time('last_7_days', path=path).empty
+                else f"{queries.active_time('last_7_days', path=path).value / 60:.0f}",
                 "Peak HR": f"{run('peak_hr').value:.0f}",
                 "Sessions": f"{run('session_count').value:.0f}",
             },
         )
-        # By hand for seed 0: avg 32349 / 340 = 95.1 -> "95"; 340 s / 60 =
-        # 5.67 -> "6" min; peak 134; 1 session.
+        # By hand for seed 0: avg 32349 / 340 = 95.1 -> "95"; active time
+        # "—": the demo session's predictions are simulated (model_version
+        # demo-dummy), and simulated sessions are left out (handoff 19);
+        # peak 134; 1 session.
         self.assertEqual(
             self.cards(view),
-            {"Heart rate": "95", "Active time": "6", "Peak HR": "134", "Sessions": "1"},
+            {"Heart rate": "95", "Active time": "—", "Peak HR": "134", "Sessions": "1"},
         )
 
     def test_j_bars_follow_the_breakdown_order(self) -> None:

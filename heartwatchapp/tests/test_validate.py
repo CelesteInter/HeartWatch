@@ -14,6 +14,7 @@ from __future__ import annotations
 import re
 import unittest
 
+from ..ask import vocab
 from ..data import stats
 from ..llm import prompts, validate
 from ..ml.inference import CLASSES
@@ -79,7 +80,8 @@ class PromptTests(unittest.TestCase):
 
     def test_durations_are_spelled_out_for_the_model(self) -> None:
         prompt = prompts.render_session_summary_prompt(RICH_STATS)
-        self.assertIn("Session length: 5 minutes 30 seconds", prompt)
+        # Handoff 19: "Total session length" (reads as a length, not an event).
+        self.assertIn("Total session length: 5 minutes 30 seconds", prompt)
         self.assertIn("Time Walking: 3 minutes 10 seconds", prompt)
         self.assertIn("Time Standing: 2 minutes 5 seconds", prompt)
 
@@ -391,6 +393,69 @@ class EndToEndTests(unittest.TestCase):
         self.assertTrue(result.passed)
         self.assertEqual(result.text, GOOD_SUMMARY)
         self.assertTrue(logs.output[0].startswith("DEBUG:heartwatch.llm:summary passed"))
+
+
+# --- handoff 19: the checker's Still gap ---------------------------------------
+
+# Phase B's Session #1 (BobbySitting): 4 min 53 s, Still 2 min, 2 min 53 s
+# with no activity reading, HR 65 / 66.
+SESSION_1 = {
+    "session_id": 1, "label": "Sitting", "duration_s": 293.0, "avg_hr": 65.0, "max_hr": 66,
+    "hr_sample_count": 280, "activity_seconds": {"Still": 120.0}, "peak_hr_activity": None,
+    "prediction_count": 24, "low_confidence_count": 0,
+}
+SESSION_1_FALSE = (
+    "The session lasted 4 minutes and 53 seconds. During the session, the user spent 2 minutes "
+    "and 53 seconds not moving. The average heart rate was 65 bpm. The peak heart rate was 66 bpm."
+)
+# Phase B's Session #2 (BobbyWalking): 15 min 29 s, Walking 5 min 25 s.
+SESSION_2 = {
+    "session_id": 2, "label": "Walking", "duration_s": 929.0, "avg_hr": 65.0, "max_hr": 66,
+    "hr_sample_count": 900, "activity_seconds": {"Walking": 325.0}, "peak_hr_activity": None,
+    "prediction_count": 65, "low_confidence_count": 0,
+}
+SESSION_2_TRUE = (
+    "The session lasted 15 minutes 29 seconds. During the session, the user spent 10 minutes "
+    "4 seconds reading without any activity. The average heart rate was 65 bpm. The peak heart "
+    "rate was 66 bpm. The user spent 5 minutes 25 seconds walking."
+)
+
+
+class CheckerStillGapTests(unittest.TestCase):
+    def test_the_session_1_false_sentence_is_rejected(self) -> None:
+        result = validate.validate_summary(SESSION_1_FALSE, SESSION_1)
+        self.assertFalse(result.passed)
+        self.assertEqual(result.check, validate.CHECK_LABEL_PAIRING)
+
+    def test_the_session_2_true_text_still_passes(self) -> None:
+        self.assertTrue(validate.validate_summary(SESSION_2_TRUE, SESSION_2).passed)
+
+    def test_every_ask_bar_still_synonym_names_still(self) -> None:
+        # The list is the Ask bar's own (ask/vocab.py), not a copy.
+        for word in vocab.ACTIVITY_SYNONYMS["Still"]:
+            with self.subTest(word=word):
+                wrong = f"You were {word} for 2 minutes and 53 seconds."
+                right = f"You were {word} for 2 minutes."
+                self.assertFalse(validate.validate_summary(wrong, SESSION_1).passed)
+                self.assertTrue(validate.validate_summary(right, SESSION_1).passed)
+
+    def test_not_moving_in_a_session_with_no_still_is_rejected(self) -> None:
+        result = validate.validate_summary("You were not moving for 5 minutes 25 seconds.",
+                                           SESSION_2)
+        self.assertFalse(result.passed)
+
+    def test_a_whole_duration_must_be_that_activitys_time(self) -> None:
+        # 10 minutes 4 seconds is the time with no activity reading, not
+        # Walking's: every number in it appears in the facts, but the
+        # duration as a whole belongs to no activity.
+        result = validate.validate_summary("You spent 10 minutes 4 seconds walking.", SESSION_2)
+        self.assertFalse(result.passed)
+        self.assertEqual(result.check, validate.CHECK_LABEL_PAIRING)
+
+    def test_the_session_total_may_sit_with_an_activity(self) -> None:
+        text = "The session lasted 15 minutes 29 seconds, with 5 minutes 25 seconds of walking."
+        # Two durations, one activity: the total and Walking's own time.
+        self.assertTrue(validate.validate_summary(text, SESSION_2).passed)
 
 
 if __name__ == "__main__":

@@ -21,7 +21,7 @@ from collections.abc import Iterable
 from pathlib import Path
 
 from ..ml.inference import CLASSES
-from . import db
+from . import db, dump_sessions
 
 # A classifier prediction below this confidence is flagged as "low
 # confidence". The app shows that as its own fixed caveat line (see
@@ -66,7 +66,9 @@ def compute_session_stats(session_id: int, path: str | Path | None = None) -> di
     the order each first appeared in the session; empty if there are none
     yet), peak_hr_activity (the activity the peak
     heart rate happened during, or None if that can't be known),
-    prediction_count, low_confidence_count.
+    prediction_count, low_confidence_count, hr_capped (True for a session
+    imported from a watch dump, whose heart rate the firmware caps at 75
+    bpm; see data/dump_sessions.py).
     """
     timeline = db.get_session_timeline(session_id, path)
     session = timeline["session"]
@@ -105,6 +107,7 @@ def compute_session_stats(session_id: int, path: str | Path | None = None) -> di
         "peak_hr_activity": peak_hr_activity,
         "prediction_count": len(predictions),
         "low_confidence_count": low_confidence_count,
+        "hr_capped": dump_sessions.is_dump_session(session_id, path),
     }
 
 
@@ -198,6 +201,23 @@ def total_recorded_seconds(sessions: Iterable[tuple[int, int]]) -> float:
     pairs: each session's full length, whether or not any of it was
     credited to an activity."""
     return sum(session_duration_s(start, end) for start, end in sessions)
+
+
+# "Active time" (handoff 19): only time credited to one of these movement
+# labels counts. Still (the v2 model's not-moving class), Sitting,
+# Standing and any label not listed here are not active.
+MOVEMENT_LABELS = ("Walking", "Running")
+
+
+def active_seconds(activity_seconds: dict[str, float]) -> float | None:
+    """Seconds of movement in a time_per_activity() (or combined) result:
+    the sum over MOVEMENT_LABELS. None if there is no activity data at all
+    -- nothing to judge from, so no stand-in 0. A real 0.0 when there is
+    data but none of it is movement (e.g. a session that was all Still)."""
+    if not activity_seconds:
+        return None
+    return sum(seconds for label, seconds in activity_seconds.items()
+               if label in MOVEMENT_LABELS)
 
 
 def _seconds_by_label(segments: list[tuple[int, int, str | None]]) -> dict[str, float]:
@@ -341,6 +361,13 @@ def confidence_caveat(stats: dict) -> str | None:
     return None
 
 
+def hr_cap_note(stats: dict) -> str | None:
+    """The fixed heart-rate note for a dump session (data/dump_sessions.py's
+    HR_CAP_NOTE), or None. Shown by the app itself next to the session's
+    heart rate, under whichever summary is on screen."""
+    return dump_sessions.HR_CAP_NOTE if stats.get("hr_capped") else None
+
+
 # "for the whole session" is only said when the time with no activity
 # reading is small: at most this many seconds, or at most this share of the
 # session. Every capture loses its first and last 5 s to trimming, so a
@@ -395,6 +422,8 @@ def format_stats_plain(stats: dict) -> str:
         )
         if stats.get("peak_hr_activity"):
             hr_sentence += f", reached during {stats['peak_hr_activity']}"
+        if stats.get("hr_capped"):
+            hr_sentence += f"; {dump_sessions.HR_CAP_CLAUSE}"
         sentences.append(hr_sentence + ".")
     else:
         sentences.append("No heart-rate samples were recorded.")

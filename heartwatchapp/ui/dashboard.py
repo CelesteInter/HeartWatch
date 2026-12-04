@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..data import queries
+from ..data.dump_sessions import HR_CAP_NOTE
 from .charts import DonutChart
 from .theme import Theme
 from .widgets import (
@@ -194,10 +195,13 @@ class DashboardView(QWidget):
                 return
             results = {
                 metric: queries.run(queries.MetricRequest(metric, None, DASHBOARD_RANGE), conn)
-                for metric in ("avg_hr", "total_time", "peak_hr", "session_count")
+                for metric in ("avg_hr", "peak_hr", "session_count")
             }
+            # Movement time only (Walking, Running), not every recorded second.
+            results["active_time"] = queries.active_time(DASHBOARD_RANGE, conn=conn)
             breakdown = queries.activity_breakdown(DASHBOARD_RANGE, conn=conn)
             recent = queries.list_recent_sessions(RECENT_SESSIONS, conn=conn)
+            hr_capped = queries.has_dump_session(DASHBOARD_RANGE, conn=conn)
         has_sessions = not results["session_count"].empty
 
         cards = QHBoxLayout()
@@ -207,6 +211,15 @@ class DashboardView(QWidget):
         self._root.addLayout(cards)
         if not has_sessions:
             self._root.addWidget(muted(NO_SESSIONS_TEXT))
+        if hr_capped:
+            # A watch-dump session's heart rate feeds the cards above. On a
+            # Card: muted text on the plain window background is just under
+            # WCAG AA in the light theme.
+            note = muted(HR_CAP_NOTE)
+            note.setWordWrap(True)
+            note_card = Card(pad=12)
+            note_card.body().addWidget(note)
+            self._root.addWidget(note_card)
 
         middle = QHBoxLayout()
         middle.setSpacing(16)
@@ -228,7 +241,7 @@ class DashboardView(QWidget):
 
         return [
             ("Heart rate", shown(results["avg_hr"]), "bpm", f"Avg · {RANGE_TEXT}", "accent"),
-            ("Active time", shown(results["total_time"], 60), "min", RANGE_TEXT, "text"),
+            ("Active time", shown(results["active_time"], 60), "min", RANGE_TEXT, "text"),
             ("Peak HR", shown(results["peak_hr"]), "bpm", RANGE_TEXT, "success"),
             ("Sessions", shown(results["session_count"]), "", RANGE_TEXT, "text"),
         ]

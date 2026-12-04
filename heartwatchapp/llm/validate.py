@@ -33,6 +33,7 @@ import logging
 import re
 from dataclasses import dataclass
 
+from ..ask import vocab as _ask_vocab
 from ..ml.inference import CLASSES
 from . import prompts
 
@@ -244,8 +245,39 @@ def validate_summary(text: str, stats: dict) -> ValidationResult:
 _STILL_AS_LABEL = r"still(?=\s+(?:for|during)\b|\s+\d|\s*(?:[.;:!?]|$))"
 
 
+# Handoff 19: the other words the Ask bar already reads as Still
+# ("stationary", "not moving"; ask/vocab.py's ACTIVITY_SYNONYMS, the one
+# list) name Still here too. The fact lines call Still "not moving", and the
+# model has copied that phrase onto the wrong duration ("2 minutes and 53
+# seconds not moving" when Still was 2 minutes).
+_STILL_SYNONYMS = tuple(w for w in _ask_vocab.ACTIVITY_SYNONYMS["Still"] if w != "still")
+
+# A whole spoken duration: "2 minutes and 53 seconds", "1 hour, 5 minutes",
+# "45 seconds".
+_DURATION_UNITS = {"hour": 3600, "minute": 60, "second": 1}
+_DURATION_PART = r"\d+\s+(?:hours?|minutes?|seconds?)\b"
+_DURATION_RE = re.compile(
+    _DURATION_PART + r"(?:\s*,?\s*(?:and\s+)?" + _DURATION_PART + r")*", re.IGNORECASE
+)
+_DURATION_PART_RE = re.compile(r"(\d+)\s+(hour|minute|second)s?", re.IGNORECASE)
+
+
+def _duration_seconds(phrase: str) -> int:
+    return sum(int(n) * _DURATION_UNITS[unit.lower()]
+               for n, unit in _DURATION_PART_RE.findall(phrase))
+
+
 def _label_pattern(label_lower: str) -> str:
-    return _STILL_AS_LABEL if label_lower == "still" else re.escape(label_lower)
+    if label_lower == "still":
+        return "|".join([_STILL_AS_LABEL, *(_phrase_pattern(w) for w in _STILL_SYNONYMS)])
+    return re.escape(label_lower)
+
+
+def _label_of(matched: str, known: dict[str, str]) -> str:
+    """The activity a matched word names: a label itself, or Still for one
+    of its synonyms."""
+    word = " ".join(matched.lower().split())
+    return known.get(word, "Still")
 
 
 def _check_label_pairing(text: str, stats: dict) -> str | None:
@@ -268,22 +300,33 @@ def _check_label_pairing(text: str, stats: dict) -> str | None:
        number in it must come from that activity's own fact line or from
        the session-level facts (length, average HR, peak HR). "Walking took
        1 minute 10 seconds" fails if 1 minute 10 seconds was Sitting's time.
+    4. Whole durations (handoff 19), same sentences: every whole duration
+       ("2 minutes and 53 seconds") must be that activity's own time or the
+       session's total length. Rule 3 checks numbers one by one, so "2
+       minutes and 53 seconds not moving" got through when Still was 2
+       minutes and 2 minutes 53 seconds was the time with no reading.
+
+    The Ask bar's other words for Still ("stationary", "not moving") count
+    as naming Still, and Still is always a known activity, so naming it in
+    a session that has none is rule 1.
 
     Known gap: a sentence naming two or more activities skips the pairing
-    rule (too ambiguous to check reliably) -- only rules 1 and 2 apply.
+    rules (too ambiguous to check reliably) -- only rules 1 and 2 apply.
     """
     session_numbers = _numbers("\n".join(prompts.session_fact_lines(stats)))
     activity_lines = prompts.activity_fact_lines(stats)
     activity_numbers = {label: _numbers(line) for label, line in activity_lines.items()}
     peak_activity = stats.get("peak_hr_activity")
+    activity_seconds = stats.get("activity_seconds") or {}
+    total_s = int(round(float(stats.get("duration_s") or 0.0)))
 
-    known = {label.lower(): label for label in [*CLASSES, *activity_lines]}
+    known = {label.lower(): label for label in [*CLASSES, "Still", *activity_lines]}
     label_re = re.compile(
         r"\b(" + "|".join(_label_pattern(label) for label in known) + r")\b", re.IGNORECASE
     )
 
     for sentence in _SENTENCE_SPLIT_RE.split(text):
-        named = sorted({known[m.lower()] for m in label_re.findall(sentence)})
+        named = sorted({_label_of(m, known) for m in label_re.findall(sentence)})
         if not named:
             continue
         for label in named:
@@ -299,6 +342,10 @@ def _check_label_pairing(text: str, stats: dict) -> str | None:
             for token in _NUMBER_RE.findall(sentence):
                 if float(token) not in allowed:
                     return f"{label} with {token}"
+            durations = {int(round(activity_seconds.get(label, 0.0))), total_s}
+            for match in _DURATION_RE.finditer(sentence):
+                if _duration_seconds(match.group(0)) not in durations:
+                    return f"{label} with {match.group(0)}"
     return None
 
 

@@ -353,3 +353,25 @@ class FixedReplyTests(unittest.TestCase):
                          "own:")
         self.assertEqual(answers.LONGEST_REPLY,
                          "I can't find your longest session yet. Try one of these:")
+
+
+# --- handoff 19: Still in the breakdown reply -------------------------------------
+
+class BreakdownWordingTests(unittest.TestCase):
+    def test_all_still_does_not_read_as_all_of_it_still(self) -> None:
+        text = answers.breakdown_text(
+            "latest_session", ActivityBreakdown((("Still", 120.0),), False, 1))
+        self.assertEqual(
+            text, "In your latest session you weren't moving: all 2 minutes of activity "
+                  "readings were Still.")
+
+    def test_still_in_a_mixed_breakdown_says_not_moving(self) -> None:
+        text = answers.breakdown_text(
+            "latest_session",
+            ActivityBreakdown((("Walking", 300.0), ("Still", 100.0)), False, 1))
+        self.assertIn("still (not moving) 1 minute 40 seconds (25%)", text)
+
+    def test_other_single_activities_are_unchanged(self) -> None:
+        text = answers.breakdown_text(
+            "today", ActivityBreakdown((("Walking", 140.0),), False, 1))
+        self.assertEqual(text, "Today you recorded 2 minutes 20 seconds of activity, all of it walking.")

@@ -32,6 +32,7 @@ from __future__ import annotations
 import json
 
 from ..ask import vocab as _ask_vocab
+from ..data.dump_sessions import HR_CAP_CLAUSE
 
 # Lives in data/stats.py so the plain-text fallback formats durations the
 # same way; re-exported here because the prompt is where it matters most.
@@ -82,7 +83,10 @@ def session_fact_lines(stats: dict) -> list[str]:
     """The facts about the session as a whole: length, average and peak
     heart rate, and (if known) the activity the peak happened during.
     Each line is written exactly as it should appear in prose."""
-    lines = [f"Session length: {format_duration_words(stats['duration_s'])}"]
+    # "Total" so the length reads as how long the whole recording lasted,
+    # not as something that happened in it (handoff 19: a 1B model wrote
+    # "The session began with 1 minute 15 seconds" from "Session length").
+    lines = [f"Total session length: {format_duration_words(stats['duration_s'])}"]
     # Same rule as the plain summary: name the time with no activity reading
     # when it's too long to call the readings "the whole session".
     if stats.get("activity_seconds") and not covers_whole_session(stats):
@@ -93,24 +97,39 @@ def session_fact_lines(stats: dict) -> list[str]:
         lines.append(f"Peak heart rate: {stats['max_hr']:.0f} bpm")
         if stats.get("peak_hr_activity"):
             lines.append(f"Peak heart rate occurred during: {stats['peak_hr_activity']}")
+    # Handoff 19: a dump session's heart rate is capped by the firmware, so
+    # the model must not present the peak as a real peak without saying so.
+    if stats.get("hr_capped") and (stats.get("avg_hr") is not None or stats.get("max_hr") is not None):
+        lines.append(f"Heart rate cap: {HR_CAP_CLAUSE}")
     return lines
+
+
+# Words added after an activity's name in its fact line, where the bare
+# label could be misread. "Time Still: 1 minute" reads as the adverb
+# ("time still..."), so the v2 model's Still class is spelled out as the
+# activity it is: not moving (handoff 19). No digits here, so the set of
+# numbers in the prompt is unchanged (validate.py's grounding check).
+ACTIVITY_GLOSSES = {"Still": "not moving"}
 
 
 def activity_fact_lines(stats: dict) -> dict[str, str]:
     """{activity label: its fact line}, one per activity with at least one
     prediction, most time first -- the same order format_stats_plain()
-    uses (both go through data/stats.py's ordered_activities())."""
-    return {
-        label: f"Time {label}: {format_duration_words(seconds)}"
-        for label, seconds in ordered_activities(stats.get("activity_seconds") or {})
-    }
+    uses (both go through data/stats.py's ordered_activities()). E.g.
+    "Time Walking: 5 minutes 25 seconds", "Time Still (not moving): 2
+    minutes" (see ACTIVITY_GLOSSES)."""
+    lines = {}
+    for label, seconds in ordered_activities(stats.get("activity_seconds") or {}):
+        name = f"{label} ({ACTIVITY_GLOSSES[label]})" if label in ACTIVITY_GLOSSES else label
+        lines[label] = f"Time {name}: {format_duration_words(seconds)}"
+    return lines
 
 
 def render_session_summary_prompt(stats: dict) -> str:
     """Turns compute_session_stats()'s output (see data/stats.py) into the
     text the model reads: one short fact per line, e.g.
 
-        Session length: 6 minutes 20 seconds
+        Total session length: 6 minutes 20 seconds
         Average heart rate: 93 bpm
         Peak heart rate: 111 bpm
         Peak heart rate occurred during: Walking

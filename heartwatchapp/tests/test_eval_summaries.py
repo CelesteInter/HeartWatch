@@ -178,7 +178,8 @@ class DataSeedTests(unittest.TestCase):
                 "Time Running: 45 seconds",
             ],
         )
-        self.assertIn("Session length: 5 minutes 40 seconds", first["fact_lines"])
+        # Handoff 19: "Total session length" (reads as a length, not an event).
+        self.assertIn("Total session length: 5 minutes 40 seconds", first["fact_lines"])
 
 
 if __name__ == "__main__":

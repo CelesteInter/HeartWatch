@@ -41,7 +41,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from ..ml.inference import CLASSES
-from . import db, stats
+from . import db, dump_sessions, stats
 from .seed import DUMMY_MODEL_VERSION
 
 # Shown under activity times that come from the dummy classifier. The
@@ -229,6 +229,10 @@ class MetricResult:
     # the dummy classifier -- the same rule as ActivityBreakdown.simulated
     # (both use _any_simulated()).
     simulated: bool = False
+    # True for a heart-rate answer (avg_hr, peak_hr) fed by any session
+    # imported from a watch dump, whose heart rate the firmware caps at 75
+    # bpm (data/dump_sessions.py). The AI bar shows the note under it.
+    hr_capped: bool = False
 
 
 @dataclass(frozen=True)
@@ -355,6 +359,16 @@ def _hr_samples(session: _Session, activity: str | None) -> list[tuple[int, int]
     )
 
 
+def _dump_ids(ids: Iterable[int], conn: sqlite3.Connection | None,
+              path: str | Path | None) -> set[int]:
+    """Which of `ids` are watch-dump sessions (data/dump_sessions.py)."""
+    ids = list(ids)
+    if not ids:
+        return set()
+    with connection(conn, path) as c:
+        return dump_sessions.dump_session_ids(ids, conn=c)
+
+
 # --- the public entry points ----------------------------------------------
 
 def run(
@@ -418,9 +432,10 @@ def run(
         else:
             peak = stats.peak_hr(pooled)
             value = peak[0] if peak is not None else None
+        capped = bool(fed) and bool(_dump_ids([s.id for s, _ in fed], conn, path))
         return MetricResult(
             value, unit, len(fed), empty=value is None,
-            simulated=_any_simulated(s for s, _ in fed),
+            simulated=_any_simulated(s for s, _ in fed), hr_capped=capped,
         )
 
     # time_in_activity
@@ -474,6 +489,50 @@ def activity_breakdown(
     )
 
 
+def active_time(
+    range_name: str | None = None,
+    session_id: int | None = None,
+    conn: sqlite3.Connection | None = None,
+    path: str | Path | None = None,
+    *,
+    now_ms: int | None = None,
+    tz: datetime.tzinfo | None = None,
+) -> MetricResult:
+    """Movement time, in seconds, over a range or one session: the
+    Dashboard's "Active time" card. Each session is worked out on its own
+    (stats.time_per_activity()), then stats.active_seconds() keeps only the
+    movement labels (stats.MOVEMENT_LABELS: Walking, Running).
+
+    Only sessions with activity predictions count (`n_sessions`); one with
+    none adds nothing. Sessions with simulated predictions (the dummy
+    classifier: Start/Stop recording with the dummy source, or Settings ->
+    Seed demo session) are left out too -- their random Walking and Running
+    isn't real movement. Empty (value None) if no covered session has real
+    predictions -- shown as "—", not 0. A real 0 if they do but none of it
+    was movement.
+
+    Kept separate from run() on purpose: METRIC_UNITS is also the AI bar's
+    list of metrics (ask/vocab.py), and active time isn't one of them."""
+    MetricRequest("time_in_activity", None, range_name, session_id).validate()
+    with connection(conn, path) as c:
+        sessions = _load_sessions(
+            c, range_name=range_name, session_id=session_id, with_hr=False,
+            now_ms=now_ms, tz=tz,
+        )
+    fed = []
+    for s in sessions:
+        if _any_simulated([s]):
+            continue
+        seconds = stats.time_per_activity(s.predictions, s.started_at, s.end_ms)
+        if seconds:
+            fed.append((s, seconds))
+    value = stats.active_seconds(stats.combine_activity_seconds(seconds for _, seconds in fed))
+    return MetricResult(
+        value, "seconds", len(fed), empty=value is None,
+        simulated=_any_simulated(s for s, _ in fed),
+    )
+
+
 def _attach_mostly(conn: sqlite3.Connection, sessions: dict[int, "_Session"],
                    device_ids: dict[int, str | None]) -> dict[int, str | None]:
     """{id: the activity with the most predicted time} for imported sessions
@@ -505,6 +564,7 @@ def list_recent_sessions(
         _attach_rows(c, sessions, with_predictions=False)
         device_ids = {r[0]: r[4] for r in rows}
         mostly = _attach_mostly(c, sessions, device_ids)
+        capped = dump_sessions.dump_session_ids(list(sessions), conn=c) if sessions else set()
     out = []
     for s in sessions.values():
         peak = stats.peak_hr(s.hr)
@@ -518,6 +578,7 @@ def list_recent_sessions(
                 "peak_bpm": peak[0] if peak is not None else None,
                 "device_id": device_ids[s.id],
                 "mostly": mostly[s.id],
+                "hr_capped": s.id in capped,
             }
         )
     return out
@@ -556,6 +617,7 @@ def list_sessions(
         }
         _attach_rows(c, sessions, with_predictions=False)
         mostly = _attach_mostly(c, sessions, {r[0]: r[3] for r in rows})
+        capped = dump_sessions.dump_session_ids(list(sessions), conn=c) if sessions else set()
     out = []
     for r in rows:
         s = sessions[r[0]]
@@ -572,6 +634,25 @@ def list_sessions(
                 "avg_bpm": stats.average_hr(s.hr),
                 "peak_bpm": peak[0] if peak is not None else None,
                 "mostly": mostly[s.id],
+                "hr_capped": s.id in capped,
             }
         )
     return out
+
+
+def has_dump_session(
+    range_name: str,
+    conn: sqlite3.Connection | None = None,
+    path: str | Path | None = None,
+    *,
+    now_ms: int | None = None,
+    tz: datetime.tzinfo | None = None,
+) -> bool:
+    """True if any finished session in the range came from a watch dump
+    (data/dump_sessions.py), so its heart rate is capped at 75 bpm. The
+    Dashboard shows the heart-rate note when this is True."""
+    with connection(conn, path) as c:
+        sessions = _load_sessions(c, range_name=range_name, with_predictions=False,
+                                  with_hr=False, now_ms=now_ms, tz=tz)
+        return bool(sessions) and bool(
+            dump_sessions.dump_session_ids([s.id for s in sessions], conn=c))
