@@ -19,6 +19,7 @@ from __future__ import annotations
 import csv
 import hashlib
 import io
+import math
 import os
 import time
 import unittest
@@ -75,6 +76,36 @@ def dump_lines(logs, start: int = 0, end_last: bool = True) -> list[str]:
     return lines
 
 
+# Rate-independent fixtures: sized in seconds at whatever DUMP_RATE_HZ is,
+# so the tests hold at the measured rate and at any later one.
+
+def dump_rate() -> float:
+    from ..ml import log_dump
+
+    return log_dump.DUMP_RATE_HZ
+
+
+def rows_for(seconds: float) -> int:
+    """Readings for a log that lasts just under `seconds` at DUMP_RATE_HZ
+    (its duration then shows as seconds - 1, e.g. 30 -> "0:29")."""
+    return math.ceil(seconds * dump_rate())
+
+
+def t_ms(n: int) -> int:
+    """Reading n's time, ms from the log's first reading, at DUMP_RATE_HZ."""
+    return int(np.rint(n * 1000 / dump_rate()))
+
+
+def hr_by_time(n: int, zero_ms, bpm) -> list[int]:
+    """Per-reading heart rate for n readings: 0 inside any (from, to) ms
+    span of `zero_ms`, otherwise bpm(t_ms) (a number or a function)."""
+    out = []
+    for i in range(n):
+        t = t_ms(i)
+        out.append(0 if any(a <= t < b for a, b in zero_ms) else bpm(t) if callable(bpm) else bpm)
+    return out
+
+
 def parse(lines, rate_hz=None):
     from ..ml import log_dump
 
@@ -97,7 +128,7 @@ class SplitTest(TempDirTest):
         # Each log's time starts at 0, from its own first number.
         second = res.logs[1]
         self.assertEqual(second.ts_ms[0], 0)
-        self.assertEqual(second.duration_ms, 159 * 1000 // 10)
+        self.assertEqual(second.duration_ms, t_ms(159))
         self.assertEqual(second.counts[0].tolist(), moving(160, 1)[0])
 
     def test_final_integration_style_dump_is_one_log(self):
@@ -137,8 +168,8 @@ class SplitTest(TempDirTest):
         self.assertEqual(res.lost_lines, 1)
         self.assertEqual(res.warnings, ["1 line was lost over USB"])
         i = int(np.searchsorted(log.index, 596))
-        self.assertEqual(log.ts_ms[i] - log.ts_ms[i - 1], 200)      # the gap stays in time
-        self.assertEqual(log.duration_ms, 699 * 100)
+        self.assertEqual(log.ts_ms[i] - log.ts_ms[i - 1], t_ms(596) - t_ms(594))  # the gap stays
+        self.assertEqual(log.duration_ms, t_ms(699))
 
     def test_watchdog_and_other_lines_are_ignored_and_counted(self):
         lines = dump_lines([(moving(160), 70)])
@@ -201,7 +232,7 @@ class SplitTest(TempDirTest):
         from ..ml import log_dump
 
         need = log_dump.min_log_rows(log_dump.DUMP_RATE_HZ)
-        self.assertEqual(need, int(15 * log_dump.DUMP_RATE_HZ))
+        self.assertEqual(need, math.ceil(15 * log_dump.DUMP_RATE_HZ))
         res = parse(dump_lines([(moving(need - 1), 70), (moving(need), 70)]))
         self.assertEqual([log.too_short for log in res.logs], [True, False])
 
@@ -254,6 +285,34 @@ class SplitTest(TempDirTest):
         self.assertEqual(res.logs[1].text(), "\n".join(lines[161:]) + "\n")
 
 
+class StateLineTest(unittest.TestCase):
+    """The watch prints "State changed: X -> Y" live; the newest state tells
+    whether it's still logging when a capture holds no readings."""
+
+    def test_last_state_is_the_new_state_of_the_last_state_line(self):
+        lines = ["I (96478) esp: State changed: SLEEP -> DISPLAY",
+                 "\x1b[0;32mI (97068) esp: State changed: DISPLAY -> LOG\x1b[0m", "", "noise"]
+        self.assertEqual(parse(lines).last_state, "LOG")
+        self.assertEqual(parse(lines + ["I (99000) esp: State changed: LOG -> LOG_AND_DISPLAY\r"])
+                         .last_state, "LOG_AND_DISPLAY")
+
+    def test_no_state_line_is_none(self):
+        self.assertIsNone(parse(BOOT).last_state)
+        self.assertIsNone(parse([]).last_state)
+
+    def test_state_lines_are_not_readings_and_dont_change_the_split(self):
+        lines = ["I (1) esp: State changed: DISPLAY -> TRANSMIT_DATA"] + \
+            dump_lines([(moving(160), 70)]) + ["I (2) esp: State changed: TRANSMIT_DATA -> SLEEP"]
+        res = parse(lines)
+        self.assertEqual((len(res.logs), res.logs[0].rows, res.ignored_lines), (1, 160, 2))
+        self.assertEqual(res.last_state, "SLEEP")
+
+    def test_still_logging_states(self):
+        from ..ml import log_dump
+
+        self.assertEqual(log_dump.STILL_LOGGING_STATES, {"LOG", "LOG_AND_DISPLAY"})
+
+
 # -------------------------------------------------------- as a Recording
 
 class RecordingTest(TempDirTest):
@@ -261,19 +320,20 @@ class RecordingTest(TempDirTest):
         from ..ml import log_dump
         from ..ml.capture_analysis import analyze
 
-        res = parse(dump_lines([(moving(300), 70)]))
+        n = rows_for(30)
+        res = parse(dump_lines([(moving(n), 70)]))
         rec = log_dump.to_recording(res.logs[0], **RANGES)
         self.assertEqual(rec.ts_ms.dtype, np.int64)
-        np.testing.assert_array_equal(rec.ts_ms, np.arange(300) * 100)
-        self.assertEqual(rec.imu[0, 0], moving(300)[0][0] / 16384)
-        self.assertEqual(rec.imu[0, 3], moving(300)[0][3] / 131)
+        np.testing.assert_array_equal(rec.ts_ms, [t_ms(i) for i in range(n)])
+        self.assertEqual(rec.imu[0, 0], moving(n)[0][0] / 16384)
+        self.assertEqual(rec.imu[0, 3], moving(n)[0][3] / 131)
         self.assertIsNone(rec.breaks)
         self.assertEqual((rec.meta["accel_scale"], rec.meta["gyro_scale"]), (1 / 16384, 1 / 131))
         self.assertEqual((rec.meta["eol_rows"], rec.meta["format"]), (1, "esp-dump-v0"))
         self.assertIn("clipping", rec.meta)
         a = analyze(rec, V2StubClassifier())
         self.assertEqual(len(a.rows), 4)                            # 30 s - 2 x 5 s trim = 4 windows
-        self.assertEqual(a.duration_ms, 29_900)
+        self.assertEqual(a.duration_ms, t_ms(n - 1))
 
     def test_ranges_are_required_and_checked(self):
         from ..ml import log_dump
@@ -455,10 +515,16 @@ class DumpImportBase(ImportBase):
 
 
 class DumpImportTest(DumpImportBase):
-    HR1 = [0] * 46 + [64] * 150 + [0] * 30 + [66] * 74          # 0 at the start and mid-log
+    @staticmethod
+    def hr1() -> list[int]:
+        """Log 1 (30 s): HR 0 for the first 4.6 s and from 19.6 s to 22.6 s
+        (at the start and mid-log), 64 bpm before that gap, 66 after it."""
+        return hr_by_time(rows_for(30), [(0, 4600), (19_600, 22_600)],
+                          lambda t: 64 if t < 19_600 else 66)
 
     def two_log_dump(self):
-        return self.save_dump([(moving(300), self.HR1), (moving(200, 1), 71), (moving(40, 2), 0)])
+        return self.save_dump([(moving(rows_for(30)), self.hr1()), (moving(rows_for(20), 1), 71),
+                               (moving(rows_for(4), 2), 0)])
 
     def check_two_sessions(self, path, outcomes, model_version):
         from ..ml import log_dump
@@ -483,12 +549,12 @@ class DumpImportTest(DumpImportBase):
             self.assertEqual(preds, [(model_version,)])
             # The stored file is the log on its own, byte for byte.
             self.assertEqual((self.root / o.result.stored_path).read_text(), log.text())
-        # Log 1's HR: rows 0-45 (seconds 0-3, and 4 up to row 45) and rows
-        # 196-225 have none. Seconds with only zeros get no HR row.
+        # Log 1's HR: 0 s-4.6 s and 19.6 s-22.6 s have none. Seconds with
+        # only zeros (0-3, 20, 21) get no HR row.
         hr1 = self.sql("SELECT ts FROM hr_samples WHERE session_id = ? ORDER BY ts", sessions[0][0])
         secs = [(t - sessions[0][1]) // 1000 for t, in hr1]
         self.assertEqual(secs, [s for s in range(30) if s not in (0, 1, 2, 3, 20, 21)])
-        self.assertEqual(outcomes[0].result.hr_zero_dropped, 46 + 30)
+        self.assertEqual(outcomes[0].result.hr_zero_dropped, self.hr1().count(0))
         rows = self.imports_rows()
         self.assertEqual([r["format"] for r in rows], ["esp-dump-v0"] * 2)
         self.assertEqual([r["use"] for r in rows], ["exclude"] * 2)
@@ -567,16 +633,16 @@ class DumpImportTest(DumpImportBase):
         self.assertIsNone(retry[0].error)
 
     def test_a_lost_line_stays_a_gap_in_the_session(self):
-        path = self.save_dump([(moving(300), 70)])
+        n = rows_for(30)
+        path = self.save_dump([(moving(n), 70)])
         lines = path.read_text().splitlines()
-        k = lines.index(row_line(120, moving(300)[120], 70))
+        k = lines.index(row_line(120, moving(n)[120], 70))
         gappy = self.captures / "dumps" / "gappy.txt"
         gappy.write_text("\n".join(lines[:k] + WATCHDOG + lines[k + 1:]) + "\n")
         self.import_dump(gappy, self.requests(gappy, [1]))
         ts = [t for t, in self.sql("SELECT ts FROM imu_samples ORDER BY ts")]
-        self.assertEqual(len(ts), 299)
-        self.assertEqual(ts[-1] - ts[0], 299 * 100)
-        self.assertEqual(sorted(set(np.diff(ts).tolist())), [100, 200])
+        # Reading 120 is missing; every other reading keeps its own time.
+        self.assertEqual([t - ts[0] for t in ts], [t_ms(i) for i in range(n) if i != 120])
 
     def test_check_capture_writes_nothing(self):
         from ..ml import capture_import as ci
@@ -604,7 +670,7 @@ class DumpManifestRowTest(DumpImportBase):
     def write_dump_row(self):
         log = self.captures / "20261201-120000_Bobby_0123abcd.txt"
         log.parent.mkdir(parents=True, exist_ok=True)
-        log.write_text("\n".join(dump_lines([(moving(300), 70)])) + "\n")
+        log.write_text("\n".join(dump_lines([(moving(rows_for(30)), 70)])) + "\n")
         rel = log.relative_to(self.root).as_posix()
         row = {**manifest_row(rel, "unlabeled", use="exclude"),
                "sha256": hashlib.sha256(log.read_bytes()).hexdigest(), "format": "esp-dump-v0"}
@@ -631,7 +697,7 @@ class DumpManifestRowTest(DumpImportBase):
         entry, = manifest.load_manifest(imports, self.root, include_unlabeled=True)
         rec = manifest.load_recording(entry, self.root)
         self.assertEqual(rec.source, "log-dump")
-        self.assertEqual(len(rec), 300)
+        self.assertEqual(len(rec), rows_for(30))
         self.assertEqual(rec.meta["manifest"]["format"], "esp-dump-v0")
 
 

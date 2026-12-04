@@ -82,7 +82,8 @@ from .widgets import Card, heading, muted
 logger = logging.getLogger("heartwatch.import")
 
 NOTE_TEXT = ("Sitting and Standing both show as Still. "
-             "Running shows as Walking until the sensor is set to ±8 g.")
+             "Running shows as Walking: the model has no Running class yet. "
+             "That needs recordings at ±8 g and a new model.")
 LABEL_HINT = "Always saved as use=exclude: an imported file never goes into training."
 OUTSIDE_HINT = (f"This start is outside the Dashboard's {RANGE_TEXT.lower()}, so the Dashboard "
                 "won't show this session. Use \"Set to now\" if that's not what you want.")
@@ -100,7 +101,7 @@ DUMP_COLUMNS = ["Import", "Log", "Duration", "Rows", "HR", "Warnings", "Approxim
 
 
 def rate_caption() -> str:
-    """Read from the constant every time: it will change after the rate check."""
+    """Read from the constant every time, so a new measured rate shows at once."""
     return f"Timing assumes {log_dump.DUMP_RATE_HZ:g} readings per second."
 
 

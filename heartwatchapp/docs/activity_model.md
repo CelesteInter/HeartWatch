@@ -264,19 +264,32 @@ squeezing the log shorter.
 | N lines were lost over USB | log numbers skip; the readings are missing, the time isn't |
 | Log numbers started again N times | the capture holds more than one dump |
 
+**Still logging.** If a capture has no readings and the watch's last
+`State changed:` line ends in `-> LOG` or `-> LOG_AND_DISPLAY`, the dump was
+asked for while the watch was still recording. The capture panel then says
+"The watch is still logging. Press the bottom button to stop the log, then
+dump again." (The lines are still saved, as always.)
+
 Per log, the table also says `no end row: may be incomplete`, how many of
 its lines were lost, and **too short for an activity reading** for a log
 under 15 s (5 s trimmed at each end plus one 5 s window). A too-short log
 is shown unticked and can't be imported.
 
-**The rate: `DUMP_RATE_HZ = 10` is a placeholder.** It's defined once, in
-`ml/log_dump.py` (`TODO(rate check)`), and everything reads it from there:
-durations, the timeline, the too-short cut and the caption under the table
-("Timing assumes 10 readings per second."). The firmware samples in a loop
-(`vTaskDelay(10 ms)` plus the work in between), not on a timer, so the real
-rate has to be measured -- the older ESP-IDF captures ran at 59 to 112 Hz.
-It gets replaced by a stopwatch-measured value before real imports count.
-Until then, every duration from a dump is only as right as that constant.
+**The rate: `DUMP_RATE_HZ = 100.2`, measured on the watch.** A log timed
+with a stopwatch to 60 s gave 6,011 readings, 3 of them lost over USB
+(Test B, December 1, 2026, firmware branch `main`). The team lead confirmed
+the watch stays at about 100 readings a second. It's defined once, in
+`ml/log_dump.py`, and everything reads it from there: durations, the
+timeline, the too-short cut (15 s is 1,503 readings) and the caption under
+the table ("Timing assumes 100.2 readings per second."). The firmware
+samples in a loop (`vTaskDelay(10 ms)` plus the work in between), not on a
+timer, so this is a measured average; measure it again if that loop changes.
+
+**What the model sees at 100 Hz.** The analysis averages the readings in
+each 100 ms slot into one sample (`ml/preprocess.py`, `resample()`), so a
+slot now holds about 10 readings, the same as the ESP-IDF captures the
+model was trained on (about 100 Hz). One line lost over USB no longer
+leaves an empty slot: a window is only dropped when a whole 100 ms is lost.
 
 **Sensor ranges** aren't in the dump. The firmware never sets them, so the
 sensor runs at its power-on defaults, ±2 g and ±250 °/s, and Import &

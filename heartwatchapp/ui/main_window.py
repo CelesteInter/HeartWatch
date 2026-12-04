@@ -31,7 +31,7 @@ from .. import config
 from ..data.writer import DatabaseWriter
 from ..llm.worker import LlmWorker
 from ..ml.dump_import import save_raw_dump
-from ..ml.log_dump import read_dump
+from ..ml.log_dump import STILL_LOGGING_TEXT, read_dump
 from ..recording.controller import RecordingController
 from ..sources.base import DataSource
 from ..sources.dummy import DummySource
@@ -243,7 +243,10 @@ class HeartWatchApp(QMainWindow):
                 "close the app before fixing this (e.g. free some disk space) and capturing again.")
             return
         self.saved_dump_path = path
-        status.setText(f"Saved — {dump_summary(res)} · {path.name}")
+        if res.still_logging:
+            status.setText(STILL_LOGGING_TEXT)
+        else:
+            status.setText(f"Saved — {dump_summary(res)} · {path.name}")
         status.setToolTip(str(path))
         self._go_to_section([title for title, _ in SECTION_META].index("Import & review"))
         self.importer.set_file(path)

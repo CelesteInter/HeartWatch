@@ -50,8 +50,12 @@ from .recording import (LOG_DUMP_RE, Recording, _check_label, clipping_counts, c
 
 # Rows per second the watch logs at. ONE definition: everything that needs
 # the rate takes it from here (or as an argument), never assumes 10.
-# TODO(rate check): replace with the stopwatch-measured value before Phase C.
-DUMP_RATE_HZ = 10
+# Measured on the real watch (Test B, 2026-12-01, firmware branch main): a
+# stopwatch-timed 60 s log gave 6,011 readings (3 lines lost over USB),
+# i.e. 100.2 readings per second. Team lead: keep ~100 Hz. The firmware
+# samples in a loop, not on a timer, so this is a measured average; measure
+# again if the loop changes.
+DUMP_RATE_HZ = 100.2
 DUMP_FORMAT = "esp-dump-v0"
 DUMP_HARDWARE_NOTE = (
     "IMU range registers and PWR_MGMT_1 never written by the firmware (main and "
@@ -65,8 +69,21 @@ ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 # Starts like a reading but doesn't match LOG_DUMP_RE (cut short, garbled).
 _LOG_LIKE_RE = re.compile(r"(?<![\w])log\d+\s*:")
 
+# The watch prints its state live: "I (97068) esp: State changed: DISPLAY -> LOG".
+STATE_RE = re.compile(r"State changed:\s*(\w+)\s*->\s*(\w+)")
+# States in which the watch is recording a log (not dumping it).
+STILL_LOGGING_STATES = frozenset({"LOG", "LOG_AND_DISPLAY"})
+STILL_LOGGING_TEXT = ("The watch is still logging. Press the bottom button to stop the log, "
+                      "then dump again.")
+
 WARN_START_MISSED = "The start of the dump may have been missed"
 WARN_LAST_INCOMPLETE = "The last log may be incomplete"
+
+
+def state_change(line: str) -> tuple[str, str] | None:
+    """(old, new) for a "State changed: OLD -> NEW" line, else None."""
+    m = STATE_RE.search(ANSI_RE.sub("", line))
+    return (m[1], m[2]) if m else None
 
 
 def lost_lines_warning(n: int) -> str:
@@ -158,6 +175,13 @@ class DumpResult:
     lost_lines: int = 0              # missing log numbers, whole dump
     readings: int = 0                # reading lines, end rows included
     first_index: int | None = None
+    last_state: str | None = None    # new state of the last "State changed:" line
+
+    @property
+    def still_logging(self) -> bool:
+        """No log in it, and the watch's last state was a logging one: the
+        dump was asked for while it was still recording."""
+        return not self.logs and self.last_state in STILL_LOGGING_STATES
 
 
 def _split_lines(lines: Iterable[str]) -> list[str]:
@@ -201,6 +225,9 @@ def parse_dump(lines: Iterable[str], rate_hz: float | None = None) -> DumpResult
                 res.blank_lines += 1
             else:
                 res.ignored_lines += 1
+                change = state_change(line)
+                if change:
+                    res.last_state = change[1]
                 if _LOG_LIKE_RE.search(line):
                     res.malformed_lines += 1
             continue

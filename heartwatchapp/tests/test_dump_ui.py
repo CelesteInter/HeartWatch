@@ -30,7 +30,8 @@ from PySide6.QtWidgets import QApplication, QMessageBox  # noqa: E402
 
 from .test_capture_import import moving  # noqa: E402
 from .test_import_view import NOW_MS, ViewCase, choose, wait_for  # noqa: E402
-from .test_log_dump import BOOT, WATCHDOG, dump_lines, row_line  # noqa: E402
+from .test_log_dump import (BOOT, WATCHDOG, dump_lines, dump_rate, hr_by_time,  # noqa: E402
+                            row_line, rows_for)
 from .test_ml_v1 import TempDirTest, write_capture, write_manifest  # noqa: E402
 from .test_ml_v2 import V2StubClassifier  # noqa: E402
 from .test_serial_capture import FakePort, fake_ports  # noqa: E402
@@ -44,10 +45,11 @@ class DumpViewCase(ViewCase):
     """The Import & review view with the real dump import behind it: a stub
     model, a scratch repo and a scratch database."""
 
-    LOGS = [(moving(300), [0] * 46 + [64] * 254), (moving(200, 1), 71), (moving(40, 2), 0)]
-
     def setUp(self):
         super().setUp()
+        # 30 s (HR from 4.6 s on), 20 s and 4 s (too short), at DUMP_RATE_HZ.
+        self.LOGS = [(moving(rows_for(30)), hr_by_time(rows_for(30), [(0, 4600)], 64)),
+                     (moving(rows_for(20), 1), 71), (moving(rows_for(4), 2), 0)]
         from ..data.writer import DatabaseWriter
 
         self.root = self.dir / "repo"
@@ -122,7 +124,8 @@ class DumpTableTest(DumpViewCase):
         self.assertIn("Approximate start", iv.DUMP_COLUMNS)
         self.assertEqual([self.cell(v, r, iv.COL_LOG) for r in range(3)], ["1", "2", "3"])
         self.assertEqual([self.cell(v, r, iv.COL_DURATION) for r in range(3)], ["0:29", "0:19", "0:03"])
-        self.assertEqual([self.cell(v, r, iv.COL_ROWS) for r in range(3)], ["300", "200", "40"])
+        self.assertEqual([self.cell(v, r, iv.COL_ROWS) for r in range(3)],
+                         [f"{rows_for(s):,}" for s in (30, 20, 4)])
         self.assertEqual([self.cell(v, r, iv.COL_HR) for r in range(3)], ["yes", "yes", "no"])
         self.assertEqual(v.dump_info_label.text(),
                          "3 logs found (0:29, 0:19, 0:03 too short) · 3 other lines ignored (not readings)")
@@ -158,12 +161,16 @@ class DumpTableTest(DumpViewCase):
         from ..ui import import_view as iv
 
         v = self.dump_view(ranges=False)
-        self.assertEqual(v.rate_label.text(), "Timing assumes 10 readings per second.")
-        with mock.patch.object(log_dump, "DUMP_RATE_HZ", 60):
+        self.assertEqual(self.cell(v, 0, iv.COL_DURATION), "0:29")
+        for rate, text in ((10, "10"), (100.2, "100.2")):
+            with mock.patch.object(log_dump, "DUMP_RATE_HZ", rate):
+                v.set_file(v.dump_path())
+                self.assertEqual(v.rate_label.text(), f"Timing assumes {text} readings per second.")
+        # Times follow too: log 1 (~30 s at the real rate) read 3x faster
+        # lasts ~10 s, too short.
+        with mock.patch.object(log_dump, "DUMP_RATE_HZ", 3 * dump_rate()):
             v.set_file(v.dump_path())
-            self.assertEqual(v.rate_label.text(), "Timing assumes 60 readings per second.")
-            # Times follow too: 300 readings at 60 Hz is 4.98 s, too short.
-            self.assertEqual(self.cell(v, 0, iv.COL_DURATION), "0:04")
+            self.assertEqual(self.cell(v, 0, iv.COL_DURATION), "0:09")
             self.assertIn("too short", self.cell(v, 0, iv.COL_WARNINGS))
 
     def test_dump_level_warnings_and_ignored_lines_are_shown(self):
@@ -474,7 +481,7 @@ class WindowCaptureTest(TempDirTest):
             self.app.processEvents()
 
         self.addCleanup(close)
-        self.lines = BOOT + dump_lines([(moving(300), 70), (moving(40, 1), 0)])
+        self.lines = BOOT + dump_lines([(moving(rows_for(30)), 70), (moving(rows_for(4), 1), 0)])
 
     def import_page(self):
         from ..ui.main_window import SECTION_META
@@ -576,6 +583,34 @@ class WindowCaptureTest(TempDirTest):
                 self.assertFalse(v.dump_table.item(0, iv.COL_IMPORT).flags() & Qt.ItemIsEnabled)
                 self.assertEqual(v.checked_logs(), [])           # log 2 is too short
                 self.assertTrue(v.dump_place_label.isHidden())
+
+    STILL_LOGGING = "The watch is still logging. Press the bottom button to stop the log, then dump again."
+
+    def test_no_readings_while_the_watch_is_logging_says_so(self):
+        for state in ("LOG", "LOG_AND_DISPLAY"):
+            with self.subTest(state=state):
+                lines = BOOT + ["I (96478) esp: State changed: SLEEP -> DISPLAY",
+                                f"\x1b[0;32mI (97068) esp: State changed: DISPLAY -> {state}\x1b[0m"]
+                self.panel.capture_finished.emit(lines)
+                self.assertEqual(self.panel.status.text(), self.STILL_LOGGING)
+                self.assertEqual(self.window.serial_lines, lines)
+                self.assertTrue(self.window.saved_dump_path.is_file())   # still saved, as always
+
+    def test_no_readings_and_not_logging_keeps_the_usual_status(self):
+        for last in ("I (2) esp: State changed: LOG -> SLEEP", None):
+            with self.subTest(last=last):
+                lines = BOOT + ["I (1) esp: State changed: DISPLAY -> LOG"] + ([last] if last else [])
+                if last is None:
+                    lines = list(BOOT)                                   # no state line at all
+                self.panel.capture_finished.emit(lines)
+                self.assertTrue(self.panel.status.text().startswith("Saved — no logs found"),
+                                self.panel.status.text())
+
+    def test_readings_while_logging_are_a_normal_dump(self):
+        lines = self.lines + ["I (3) esp: State changed: TRANSMIT_DATA -> LOG"]
+        self.panel.capture_finished.emit(lines)
+        self.assertTrue(self.panel.status.text().startswith("Saved — 2 logs found"),
+                        self.panel.status.text())
 
     def test_a_theme_switch_keeps_the_saved_dump_loaded(self):
         self.panel.capture_finished.emit(list(self.lines))

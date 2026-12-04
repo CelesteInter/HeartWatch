@@ -3,3 +3,5 @@
 
 .DS_Store
 .specstory/
+# Raw watch dumps saved by the capture panel (handoff 18 follow-up)
+HeartWatch/test/captures/dumps/

@@ -92,9 +92,15 @@ dump the app shows one note, word for word:
   failed once in a full test run and passed on every rerun, alone and in
   the full suite. It runs a training script in a separate process; the
   failure looks timing-related and isn't caused by these changes.
-- Dump sessions still use the 10 Hz timing until the measured rate (100.2
-  Hz, handoff 18 follow-up) lands, so their lengths are too long by about
-  ten times. The heart-rate note is unaffected.
+- Dump timing now uses the measured rate, 100.2 readings a second
+  (handoff 18 follow-up), so dump session lengths are right. A log needs
+  15 s (about 1,500 readings) to be imported.
+- `heartwatchapp/capture.txt` (767 lines) is only about 7.5 s at the real
+  rate, too short to import. Don't use it for the demo; use the Test B dump
+  (`HeartWatch/test/captures/dumps/20261201-172409_dump_b192d21f.txt`, 1:00,
+  all Still).
+- Still open (no watch right now): the 120 s walking check (Test C) and
+  "two logs before one dump".
 - The AI summary may still leave out facts (the checker only rejects wrong
   statements, it doesn't require every fact). The heart-rate note is
   written by the app, so it's on screen whatever the AI writes.

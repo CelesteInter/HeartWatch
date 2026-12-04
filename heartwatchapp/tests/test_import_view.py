@@ -107,8 +107,11 @@ class ImportViewTest(ViewCase):
 
         v = self.view()
         self.assertEqual(v.caption_label.text(), "har-cnn-v2-magnitude · Still · Walking")
+        # The model has no Running class: ±8 g alone doesn't fix that
+        # (docs/activity_model.md, "Limits").
         self.assertEqual(v.note_label.text(), "Sitting and Standing both show as Still. "
-                                              "Running shows as Walking until the sensor is set to ±8 g.")
+                                              "Running shows as Walking: the model has no Running "
+                                              "class yet. That needs recordings at ±8 g and a new model.")
         self.assertEqual(import_view.NOTE_TEXT, v.note_label.text())
         self.meta.write_text(json.dumps({"model_version": "other-v9", "classes": ["A", "B"]}))
         self.assertEqual(self.view().caption_label.text(), "other-v9 · A · B")   # not hardcoded
