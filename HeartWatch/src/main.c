@@ -41,20 +41,15 @@
 
 // Timing Constants
 #define BTN_DEBOUNCE_US      50000    // 50 ms hardware debounce (short enough for triple-clicks)
-#define MULTI_CLICK_GAP_US   200000   // 300 ms window to group single/double/triple presses
-#define WAKE_TIMEOUT_MS      10000     // Keep display awake for 10 seconds after touch wake
+#define MULTI_CLICK_GAP_US   300000   // 200 ms window to group single/double/triple presses
+#define WAKE_TIMEOUT_MS      10000    // Keep display awake for 10 seconds after touch wake
 
 // Log Tags
 static const char *MPU_TAG      = "mpu";
 static const char *MAX30101_TAG = "max30101";
 static const char *MAIN_TAG     = "esp";
-static const char *BTN_TAG = "button";
-static const char *SCRN_TAG = "screen";
-
-
-
-
-
+static const char *BTN_TAG      = "button";
+static const char *SCRN_TAG     = "screen";
 
 // PSRAM Logging Buffer
 typedef struct {
@@ -67,9 +62,9 @@ typedef struct {
     uint16_t heartrate;
 } sensor_log_t;
 #define LOG_CAPACITY 500000
-static sensor_log_t *log_buffer = NULL;
-static uint32_t log_pointer   = 0;
-static bool is_logging        = false;
+static sensor_log_t *log_buffer   = NULL;
+static uint32_t log_pointer       = 0;
+static bool is_logging            = false;
 static bool is_transmitting       = false;
 static uint32_t transmit_index    = 0;
 static uint32_t transmit_start_ms = 0;
@@ -88,7 +83,7 @@ static uint8_t ui_div                         = 0;
 static uint8_t clock_div                      = 0;
 
 // Stopwatch State (Controlled by Button 1 double/triple press)
-static bool stopwatch_running       = false;
+static bool stopwatch_running        = false;
 static uint32_t stopwatch_elapsed_ms = 0;
 static uint32_t stopwatch_last_tick_ms = 0;
 
@@ -110,6 +105,7 @@ static int64_t  last_green_beat_ms       = 0;
 static uint16_t stable_bpm               = 0;
 static uint16_t bpm_history[3]           = {0};
 static uint8_t  bpm_history_count        = 0;
+static bool hr_sensor_ready              = false;
 
 // ============================================================================
 // Utility, RTC & Sleep Helpers
@@ -168,33 +164,6 @@ static uint8_t get_estimated_battery_pct(void) {
     return (uint8_t)(percent < 5 ? 5 : percent);
 }
 
-// static bool detect_imu_movement(float ax_g, float ay_g, float az_g) {
-//     static float baseline_mag     = 0.0f;
-//     static uint8_t motion_hits    = 0;
-//     static int64_t last_motion_us = 0;
-
-//     float mag = sqrtf(ax_g * ax_g + ay_g * ay_g + az_g * az_g);
-//     if (baseline_mag == 0.0f) {
-//         baseline_mag = mag;
-//     }
-
-//     baseline_mag = 0.85f * baseline_mag + 0.15f * mag;
-//     float dynamic_g = fabsf(mag - baseline_mag);
-
-//     if (dynamic_g > 0.08f) {
-//         if (motion_hits < 3) {
-//             motion_hits++;
-//         }
-//         if (motion_hits >= 3) {
-//             last_motion_us = esp_timer_get_time();
-//         }
-//     } else {
-//         motion_hits = 0;
-//     }
-
-//     return (last_motion_us > 0) && ((esp_timer_get_time() - last_motion_us) < 800000);
-// }
-
 // ============================================================================
 // Hardware Initialization (I2C Sensors, ST7789 SPI, LVGL, Button ISRs)
 // ============================================================================
@@ -213,8 +182,16 @@ void init_I2C(void) {
     ESP_ERROR_CHECK(i2c_new_master_bus(&i2c_mst_config, &bus_handle));
 
     ESP_ERROR_CHECK(mpu_init(bus_handle) ? ESP_OK : ESP_FAIL);
-    ESP_ERROR_CHECK(max30101_init(bus_handle));
-    ESP_LOGI(MAIN_TAG, "I2C sensors initialized");
+
+    esp_err_t hr_err = max30101_init(bus_handle);
+    if (hr_err == ESP_OK) {
+        hr_sensor_ready = true;
+        ESP_LOGI(MAX30101_TAG, "MAX30101 initialized");
+    } else {
+        hr_sensor_ready = false;
+        ESP_LOGE(MAX30101_TAG, "MAX30101 init failed: %s (0x%x) - continuing without HR sensor",
+                 esp_err_to_name(hr_err), hr_err);
+    }
 }
 
 void init_st7789(void) {
@@ -448,7 +425,6 @@ static void handle_button1_double_press(void) {
         case SCREEN_SELECTION:
             ESP_LOGI(SCRN_TAG, "Selected screen: %d", toSelect);
             load_screen(toSelect);
-            
             break;
 
         case SCREEN_ACTIVE:
@@ -458,13 +434,14 @@ static void handle_button1_double_press(void) {
         case SCREEN_TRANSMISSION:
             start_psram_transmission();
             break;
+
         default:
             ESP_LOGI(BTN_TAG, "2x Press -> No select action bound on screen %d", currentDisplay);
             break;
     }
 }
 
-// 3x Press: Stopwatch restart (and optional logging reset)
+// 3x Press: Stopwatch restart
 static void handle_button1_triple_press(void) {
     if (currentDisplay == SCREEN_STOPWATCH) {
         stopwatch_running    = false;
@@ -472,9 +449,6 @@ static void handle_button1_triple_press(void) {
         updateStopwatchScreen(0, stopwatch_running);
         ESP_LOGI(BTN_TAG, "3x Press -> Stopwatch RESET");
     }
-    // Optional: If triple-press should also clear logged data
-    // is_logging = false;
-    // log_pointer = 0;
 }
 
 // ============================================================================
@@ -606,19 +580,19 @@ void app_main(void) {
 
     int16_t accel_x = 0, accel_y = 0, accel_z = 0;
     int16_t gyro_x  = 0, gyro_y  = 0, gyro_z  = 0;
-    bool max30101_active = true;
+    bool max30101_active = hr_sensor_ready;
 
     while (1) {
         uint32_t now_ms = millis();
         int64_t  now_us = esp_timer_get_time();
 
-        // Handle Button 2 (Touch Sensor): Wake screen and refresh 7s timer
+        // Handle Button 2 (Touch Sensor): Wake screen and refresh timer
         if (touch_wake_pending) {
             touch_wake_pending = false;
             wake_display();
         }
 
-        // Evaluate Button 1 multi-click state once 350 ms gap elapses (or 3 clicks reached)
+        // Evaluate Button 1 multi-click state once gap elapses (or 3 clicks reached)
         uint8_t finalized_clicks = 0;
         taskENTER_CRITICAL(&btn_spinlock);
         if (btn1_click_count > 0 &&
@@ -638,7 +612,7 @@ void app_main(void) {
                 handle_button1_triple_press();
             }
         } else {
-            // Auto-sleep display after some seconds of inactivity
+            // Auto-sleep display after inactivity timeout
             if (display_awake && (now_ms - last_wake_ms >= WAKE_TIMEOUT_MS)) {
                 sleep_display();
             }
@@ -649,25 +623,27 @@ void app_main(void) {
                 stopwatch_last_tick_ms = now_ms;
             }
 
-            // Manage MAX30101 power (active when viewing Active screen awake, or when logging)
-            bool heart_rate_needed = (display_awake && currentDisplay == SCREEN_ACTIVE) || is_logging;
-            if (heart_rate_needed && !max30101_active) {
-                if (max30101_wakeup() == ESP_OK) {
-                    max30101_active = true;
-                    reset_heart_rate_state();
-                } else {
-                    ESP_LOGW(MAX30101_TAG, "Failed to wake MAX30101");
+            // Manage MAX30101 power and sampling only when sensor initialized
+            if (hr_sensor_ready) {
+                bool heart_rate_needed = (display_awake && currentDisplay == SCREEN_ACTIVE) || is_logging;
+                if (heart_rate_needed && !max30101_active) {
+                    if (max30101_wakeup() == ESP_OK) {
+                        max30101_active = true;
+                        reset_heart_rate_state();
+                    } else {
+                        ESP_LOGW(MAX30101_TAG, "Failed to wake MAX30101");
+                    }
+                } else if (!heart_rate_needed && max30101_active) {
+                    if (max30101_sleep() == ESP_OK) {
+                        max30101_active = false;
+                    } else {
+                        ESP_LOGW(MAX30101_TAG, "Failed to sleep MAX30101");
+                    }
                 }
-            } else if (!heart_rate_needed && max30101_active) {
-                if (max30101_sleep() == ESP_OK) {
-                    max30101_active = false;
-                } else {
-                    ESP_LOGW(MAX30101_TAG, "Failed to sleep MAX30101");
-                }
-            }
 
-            if (heart_rate_needed && max30101_active) {
-                sample_max30101_bpm();
+                if (heart_rate_needed && max30101_active) {
+                    sample_max30101_bpm();
+                }
             }
 
             // Read MPU-6050 (keeps running in background if PSRAM logging is active)
@@ -682,7 +658,7 @@ void app_main(void) {
                 };
             }
 
-            // Process Transmission 
+            // Process Transmission
             if (is_transmitting) {
                 last_wake_ms = now_ms; // Keep display awake while syncing
 
@@ -729,10 +705,6 @@ void app_main(void) {
 
                 if (++ui_div >= 15) { // ~150 ms
                     ui_div = 0;
-                    // float ax_g = accel_x / 16384.0f;
-                    // float ay_g = accel_y / 16384.0f;
-                    // float az_g = accel_z / 16384.0f;
-                    //bool moving = mpu_ok ? detect_imu_movement(ax_g, ay_g, az_g) : false;
                     updateActiveScreen(stable_bpm / 2, is_logging);
                 }
             }
