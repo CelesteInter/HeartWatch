@@ -360,7 +360,6 @@ void load_screen(watch_screen_t target) {
 
 static void toggle_psram_logging(void) {
     if (!is_logging) {
-        log_pointer = 0;
         is_logging  = true;
         ESP_LOGI(MAIN_TAG, "PSRAM logging started");
     } else {
@@ -372,7 +371,6 @@ static void toggle_psram_logging(void) {
             };
         }
         is_logging = false;
-        ESP_LOGI(MAIN_TAG, "PSRAM logging stopped (%" PRIu32 " entries)", log_pointer);
     }
 }
 
