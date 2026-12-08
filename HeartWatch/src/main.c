@@ -23,7 +23,7 @@
 #include "lvgl.h"
 
 // Custom Headers
-#include "max30101.h"
+#include "max30102.h"
 #include "mpu.h"
 #include "hud.h"
 
@@ -41,12 +41,12 @@
 
 // Timing Constants
 #define BTN_DEBOUNCE_US      50000    // 50 ms hardware debounce (short enough for triple-clicks)
-#define MULTI_CLICK_GAP_US   300000   // 200 ms window to group single/double/triple presses
-#define WAKE_TIMEOUT_MS      10000    // Keep display awake for 10 seconds after touch wake
+#define MULTI_CLICK_GAP_US   300000   // 300 ms window to group single/double/triple presses
+#define WAKE_TIMEOUT_MS      20000    // Keep display awake for 10 seconds after touch wake
 
 // Log Tags
 static const char *MPU_TAG      = "mpu";
-static const char *MAX30101_TAG = "max30101";
+static const char *MAX30102_TAG = "max30102";
 static const char *MAIN_TAG     = "esp";
 static const char *BTN_TAG      = "button";
 static const char *SCRN_TAG     = "screen";
@@ -94,7 +94,7 @@ static volatile int64_t btn1_last_press_us = 0;
 static volatile bool touch_wake_pending   = false;
 static volatile int64_t btn2_last_touch_us = 0;
 
-// MAX30101 Heart-Rate Peak Detection State
+// MAX30102 Heart-Rate Peak Detection State
 static uint32_t green_value              = 0;
 static uint32_t green_baseline           = 0;
 static uint32_t green_peak               = 0;
@@ -119,6 +119,8 @@ static void wake_display(void) {
     last_wake_ms = millis();
     if (!display_awake) {
         display_awake = true;
+        esp_lcd_panel_io_tx_param(io_handle, 0x11, NULL, 0);
+        vTaskDelay(pdMS_TO_TICKS(5));
         esp_lcd_panel_disp_on_off(panel_handle, true);
         ESP_LOGI(MAIN_TAG, "Display woke");
     }
@@ -128,6 +130,7 @@ static void sleep_display(void) {
     if (display_awake) {
         display_awake = false;
         esp_lcd_panel_disp_on_off(panel_handle, false);
+        esp_lcd_panel_io_tx_param(io_handle, 0x10, NULL, 0);
         ESP_LOGI(MAIN_TAG, "Display sleeping");
     }
 }
@@ -180,16 +183,15 @@ void init_I2C(void) {
 
     i2c_master_bus_handle_t bus_handle;
     ESP_ERROR_CHECK(i2c_new_master_bus(&i2c_mst_config, &bus_handle));
-
     ESP_ERROR_CHECK(mpu_init(bus_handle) ? ESP_OK : ESP_FAIL);
 
-    esp_err_t hr_err = max30101_init(bus_handle);
+    esp_err_t hr_err = max30102_init(bus_handle);
     if (hr_err == ESP_OK) {
         hr_sensor_ready = true;
-        ESP_LOGI(MAX30101_TAG, "MAX30101 initialized");
+        ESP_LOGI(MAX30102_TAG, "MAX30102 initialized");
     } else {
         hr_sensor_ready = false;
-        ESP_LOGE(MAX30101_TAG, "MAX30101 init failed: %s (0x%x) - continuing without HR sensor",
+        ESP_LOGE(MAX30102_TAG, "MAX30102 init failed: %s (0x%x) - continuing without HR sensor",
                  esp_err_to_name(hr_err), hr_err);
     }
 }
@@ -450,18 +452,18 @@ static void handle_button1_triple_press(void) {
 }
 
 // ============================================================================
-// ======================== MAX30101 Heart-Rate Sampling ======================
+// ======================== MAX30102 Heart-Rate Sampling ======================
 // ============================================================================
 
-static void sample_max30101_bpm(void) {
+static void sample_max30102_bpm(void) {
     for (int sample_count = 0; sample_count < 8; sample_count++) {
-        if (!max30101_read_green(&green_value)) {
+        if (!max30102_read_ir(&green_value)) {
             break;
         }
 
         uint32_t green = green_value;
         int64_t sample_time = esp_timer_get_time() / 1000;
-        if (green < 1000) {
+        if (green < 10000) {
             reset_heart_rate_state();
             continue;
         }
@@ -487,11 +489,11 @@ static void sample_max30101_bpm(void) {
         }
 
         bool is_peak = prior_green_signal < previous_green_signal &&
-                       previous_green_signal >= signal &&
-                       previous_green_signal > threshold;
+                        previous_green_signal >= signal &&
+                        previous_green_signal > threshold;
         if (is_peak &&
             (last_green_beat_ms == 0 ||
-             previous_green_signal_ms - last_green_beat_ms > 450)) {
+                previous_green_signal_ms - last_green_beat_ms > 450)) {
             int64_t beat_time = previous_green_signal_ms;
             if (last_green_beat_ms != 0) {
                 int64_t interval = beat_time - last_green_beat_ms;
@@ -578,7 +580,7 @@ void app_main(void) {
 
     int16_t accel_x = 0, accel_y = 0, accel_z = 0;
     int16_t gyro_x  = 0, gyro_y  = 0, gyro_z  = 0;
-    bool max30101_active = hr_sensor_ready;
+    bool max30102_active = hr_sensor_ready;
 
     while (1) {
         uint32_t now_ms = millis();
@@ -621,26 +623,26 @@ void app_main(void) {
                 stopwatch_last_tick_ms = now_ms;
             }
 
-            // Manage MAX30101 power and sampling only when sensor initialized
+            // Manage MAX30102 power and sampling only when sensor initialized
             if (hr_sensor_ready) {
                 bool heart_rate_needed = (display_awake && currentDisplay == SCREEN_ACTIVE) || is_logging;
-                if (heart_rate_needed && !max30101_active) {
-                    if (max30101_wakeup() == ESP_OK) {
-                        max30101_active = true;
+                if (heart_rate_needed && !max30102_active) {
+                    if (max30102_wakeup() == ESP_OK) {
+                        max30102_active = true;
                         reset_heart_rate_state();
                     } else {
-                        ESP_LOGW(MAX30101_TAG, "Failed to wake MAX30101");
+                        ESP_LOGW(MAX30102_TAG, "Failed to wake MAX30102");
                     }
-                } else if (!heart_rate_needed && max30101_active) {
-                    if (max30101_sleep() == ESP_OK) {
-                        max30101_active = false;
+                } else if (!heart_rate_needed && max30102_active) {
+                    if (max30102_sleep() == ESP_OK) {
+                        max30102_active = false;
                     } else {
-                        ESP_LOGW(MAX30101_TAG, "Failed to sleep MAX30101");
+                        ESP_LOGW(MAX30102_TAG, "Failed to sleep MAX30102");
                     }
                 }
 
-                if (heart_rate_needed && max30101_active) {
-                    sample_max30101_bpm();
+                if (heart_rate_needed && max30102_active) {
+                    sample_max30102_bpm();
                 }
             }
 

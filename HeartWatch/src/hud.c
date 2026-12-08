@@ -307,14 +307,15 @@ static void runner_timer_cb(lv_timer_t *timer) {
 // Initializes LVGL Screens
 void setupScreens() {
 
+    lv_obj_set_style_bg_color(lv_scr_act(), lv_color_hex(0x000000), LV_PART_MAIN);
     // ========== Bootup Screen ==========
     screen_bootup = lv_obj_create(NULL);
-    lv_obj_set_style_bg_color(screen_bootup, lv_color_hex(0x0D1117), 0);
-  
+    lv_obj_set_style_bg_color(screen_bootup, lv_color_hex(0x000000), 0);
+
     label_bootup = lv_label_create(screen_bootup);
     lv_obj_set_style_text_font(label_bootup, &lv_font_montserrat_16, 0);
     lv_obj_align(label_bootup, LV_ALIGN_CENTER, 0, 80);
-    lv_obj_set_style_text_color(label_bootup, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_set_style_text_color(label_bootup, lv_color_hex(0x787878), 0);
     lv_label_set_text(label_bootup, "Heartwatch Initializing");
 
     img_heart_1 = lv_img_create(screen_bootup);
@@ -327,47 +328,47 @@ void setupScreens() {
 
     // ========== Selection Screen ==========
     screen_selection = lv_obj_create(NULL);
-    lv_obj_set_style_bg_color(screen_selection, lv_color_hex(0x0D1117), 0);
+    lv_obj_set_style_bg_color(screen_selection, lv_color_hex(0x000000), 0);
 
     label_to_home = lv_label_create(screen_selection);
     lv_obj_set_style_text_font(label_to_home, &lv_font_montserrat_48, 0);
     lv_label_set_text(label_to_home, LV_SYMBOL_HOME);
-    lv_obj_set_style_text_color(label_to_home, lv_color_hex(0x3FB950), 0);
+    lv_obj_set_style_text_color(label_to_home, lv_color_hex(0x1F6329), 0);
     lv_obj_align(label_to_home, LV_ALIGN_CENTER, 0, -80);
 
     label_to_stopwatch = lv_label_create(screen_selection);
     lv_obj_set_style_text_font(label_to_stopwatch, &lv_font_montserrat_36, 0);
     lv_label_set_text(label_to_stopwatch, LV_SYMBOL_PLAY);
-    lv_obj_set_style_text_color(label_to_stopwatch, lv_color_hex(0xa89d9a), 0);
+    lv_obj_set_style_text_color(label_to_stopwatch, lv_color_hex(0x55504E), 0);
     lv_obj_align(label_to_stopwatch, LV_ALIGN_CENTER, 80, 0);
 
     label_to_active = lv_label_create(screen_selection);
     lv_obj_set_style_text_font(label_to_active, &lv_font_montserrat_36, 0);
     lv_label_set_text(label_to_active, LV_SYMBOL_LOOP);
-    lv_obj_set_style_text_color(label_to_active, lv_color_hex(0xa89d9a), 0);
+    lv_obj_set_style_text_color(label_to_active, lv_color_hex(0x55504E), 0);
     lv_obj_align(label_to_active, LV_ALIGN_CENTER, 0, 80);
 
     label_to_transmission = lv_label_create(screen_selection);
     lv_obj_set_style_text_font(label_to_transmission, &lv_font_montserrat_36, 0);
     lv_label_set_text(label_to_transmission, LV_SYMBOL_DRIVE);
-    lv_obj_set_style_text_color(label_to_transmission, lv_color_hex(0xa89d9a), 0);
+    lv_obj_set_style_text_color(label_to_transmission, lv_color_hex(0x55504E), 0);
     lv_obj_align(label_to_transmission, LV_ALIGN_CENTER, -80, 0);
 
 
 
     // ========== Home Screen ==========
     screen_home = lv_obj_create(NULL);
-    lv_obj_set_style_bg_color(screen_home, lv_color_hex(0x0D1117), 0);
+    lv_obj_set_style_bg_color(screen_home, lv_color_hex(0x000000), 0);
 
     label_battery = lv_label_create(screen_home);
     lv_obj_set_style_text_font(label_battery, &lv_font_montserrat_16, 0);
     lv_label_set_text(label_battery, "100% " LV_SYMBOL_BATTERY_FULL);
-    lv_obj_set_style_text_color(label_battery, lv_color_hex(0x3FB950), 0);
+    lv_obj_set_style_text_color(label_battery, lv_color_hex(0x1F6329), 0);
     lv_obj_align(label_battery, LV_ALIGN_CENTER, 0, -100);
 
     label_date = lv_label_create(screen_home);
     lv_obj_set_style_text_font(label_date, &lv_font_montserrat_20, 0);
-    lv_obj_set_style_text_color(label_date, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_set_style_text_color(label_date, lv_color_hex(0x787878), 0);
     lv_obj_set_style_text_letter_space(label_date, 2, 0);
     lv_label_set_text(label_date, "Mon, Nov 26");
     lv_obj_align(label_date, LV_ALIGN_CENTER, 0, -60);
@@ -375,7 +376,7 @@ void setupScreens() {
     label_time = lv_label_create(screen_home);
     lv_obj_set_style_text_font(label_time, &lv_font_montserrat_48, 0);
     lv_label_set_text(label_time, "12:00");
-    lv_obj_set_style_text_color(label_time, lv_color_hex(0x58A6FF), 0);
+    lv_obj_set_style_text_color(label_time, lv_color_hex(0x1C5D8A), 0);
     lv_obj_set_style_text_letter_space(label_time, 2, 0);
     lv_obj_align(label_time, LV_ALIGN_CENTER, 0, 0);
 
@@ -383,11 +384,11 @@ void setupScreens() {
 
     // ========== Stopwatch Screen ==========
     screen_stopwatch = lv_obj_create(NULL);
-    lv_obj_set_style_bg_color(screen_stopwatch, lv_color_hex(0x0D1117), 0);
+    lv_obj_set_style_bg_color(screen_stopwatch, lv_color_hex(0x000000), 0);
 
     label_stopwatch = lv_label_create(screen_stopwatch);
     lv_obj_set_style_text_font(label_stopwatch, &lv_font_montserrat_48, 0);
-    lv_obj_set_style_text_color(label_stopwatch, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_set_style_text_color(label_stopwatch, lv_color_hex(0x787878), 0);
     lv_obj_set_style_text_letter_space(label_stopwatch, 2, 0);
     lv_label_set_text(label_stopwatch, "00:00:00");
     lv_obj_align(label_stopwatch, LV_ALIGN_CENTER, 0, 0);
@@ -395,14 +396,14 @@ void setupScreens() {
     label_start_stop = lv_label_create(screen_stopwatch);
     lv_obj_set_style_text_font(label_start_stop, &lv_font_montserrat_30, 0);
     lv_label_set_text(label_start_stop, LV_SYMBOL_PLAY);
-    lv_obj_set_style_text_color(label_start_stop, lv_color_hex(0x3FB950), 0);
+    lv_obj_set_style_text_color(label_start_stop, lv_color_hex(0x1F6329), 0);
     lv_obj_align(label_start_stop, LV_ALIGN_CENTER, 80, 80);
 
 
 
     // ========== Active Screen ==========
     screen_active = lv_obj_create(NULL);
-    lv_obj_set_style_bg_color(screen_active, lv_color_hex(0x0D1117), 0);
+    lv_obj_set_style_bg_color(screen_active, lv_color_hex(0x000000), 0);
 
     img_heart = lv_img_create(screen_active);
     lv_img_set_src(img_heart, &img_heart_small);
@@ -413,7 +414,7 @@ void setupScreens() {
     label_bpm = lv_label_create(screen_active);
     lv_label_set_text(label_bpm, "-- BPM");
     lv_obj_set_style_text_font(label_bpm, &lv_font_montserrat_36, 0);
-    lv_obj_set_style_text_color(label_bpm, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_set_style_text_color(label_bpm, lv_color_hex(0x787878), 0);
     lv_obj_align(label_bpm, LV_ALIGN_CENTER, 30, -40);
 
     // Bottom-half: Running Stick Figure + IMU Status
@@ -436,18 +437,18 @@ void setupScreens() {
 
     // ========== Data Transmission Screen ========== 
     screen_transmission = lv_obj_create(NULL);
-    lv_obj_set_style_bg_color(screen_transmission, lv_color_hex(0x0D1117), 0);
+    lv_obj_set_style_bg_color(screen_transmission, lv_color_hex(0x000000), 0);
 
     label_transmission = lv_label_create(screen_transmission);
     lv_label_set_text(label_transmission, "  Heartwatch\nReady To Sync");
     lv_obj_set_style_text_font(label_transmission, &lv_font_montserrat_20, 0);
-    lv_obj_set_style_text_color(label_transmission, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_set_style_text_color(label_transmission, lv_color_hex(0x787878), 0);
     lv_obj_align(label_transmission, LV_ALIGN_CENTER, 0, -60);
     
     label_download = lv_label_create(screen_transmission);
     lv_obj_set_style_text_font(label_download, &lv_font_montserrat_48, 0);
     lv_label_set_text(label_download, LV_SYMBOL_DOWNLOAD);
-    lv_obj_set_style_text_color(label_download, lv_color_hex(0xa89d9a), 0);
+    lv_obj_set_style_text_color(label_download, lv_color_hex(0x55504E), 0);
     lv_obj_align(label_download, LV_ALIGN_CENTER, 0, 60);
 
 }
@@ -503,13 +504,13 @@ void updateHomeScreen(const struct tm *timeinfo, uint8_t battery_pct) {
 
     if (battery_pct > 80) {
         bat_icon = LV_SYMBOL_BATTERY_FULL;
-        bat_color = lv_color_hex(0x3FB950);
+        bat_color = lv_color_hex(0x1F6329);
     } else if (battery_pct > 60) {
         bat_icon = LV_SYMBOL_BATTERY_3;
-        bat_color = lv_color_hex(0x3FB950);
+        bat_color = lv_color_hex(0x1F6329);
     } else if (battery_pct > 40) {
         bat_icon = LV_SYMBOL_BATTERY_2;
-        bat_color = lv_color_hex(0x3FB950);
+        bat_color = lv_color_hex(0x1F6329);
     } else if (battery_pct > 20) {
         bat_icon = LV_SYMBOL_BATTERY_1;
         bat_color = lv_color_hex(0xD29922);
@@ -536,85 +537,85 @@ void updateSelectionScreen(watch_screen_t current_screen) {
         case SCREEN_HOME:
             lv_obj_set_style_text_font(label_to_home, &lv_font_montserrat_48, 0);
             lv_label_set_text(label_to_home, LV_SYMBOL_HOME);
-            lv_obj_set_style_text_color(label_to_home, lv_color_hex(0x3FB950), 0);
+            lv_obj_set_style_text_color(label_to_home, lv_color_hex(0x1F6329), 0);
             lv_obj_align(label_to_home, LV_ALIGN_CENTER, 0, -80);
 
             lv_obj_set_style_text_font(label_to_stopwatch, &lv_font_montserrat_36, 0);
             lv_label_set_text(label_to_stopwatch, LV_SYMBOL_PLAY);
-            lv_obj_set_style_text_color(label_to_stopwatch, lv_color_hex(0xa89d9a), 0);
+            lv_obj_set_style_text_color(label_to_stopwatch, lv_color_hex(0x55504E), 0);
             lv_obj_align(label_to_stopwatch, LV_ALIGN_CENTER, 80, 0);
 
             lv_obj_set_style_text_font(label_to_active, &lv_font_montserrat_36, 0);
             lv_label_set_text(label_to_active, LV_SYMBOL_LOOP);
-            lv_obj_set_style_text_color(label_to_active, lv_color_hex(0xa89d9a), 0);
+            lv_obj_set_style_text_color(label_to_active, lv_color_hex(0x55504E), 0);
             lv_obj_align(label_to_active, LV_ALIGN_CENTER, 0, 80);
 
             lv_obj_set_style_text_font(label_to_transmission, &lv_font_montserrat_36, 0);
             lv_label_set_text(label_to_transmission, LV_SYMBOL_DRIVE);
-            lv_obj_set_style_text_color(label_to_transmission, lv_color_hex(0xa89d9a), 0);
+            lv_obj_set_style_text_color(label_to_transmission, lv_color_hex(0x55504E), 0);
             lv_obj_align(label_to_transmission, LV_ALIGN_CENTER, -80, 0);
             break;
         case SCREEN_STOPWATCH:
             lv_obj_set_style_text_font(label_to_home, &lv_font_montserrat_36, 0);
             lv_label_set_text(label_to_home, LV_SYMBOL_HOME);
-            lv_obj_set_style_text_color(label_to_home, lv_color_hex(0xa89d9a), 0);
+            lv_obj_set_style_text_color(label_to_home, lv_color_hex(0x55504E), 0);
             lv_obj_align(label_to_home, LV_ALIGN_CENTER, 0, -80);
 
             lv_obj_set_style_text_font(label_to_stopwatch, &lv_font_montserrat_48, 0);
             lv_label_set_text(label_to_stopwatch, LV_SYMBOL_PLAY);
-            lv_obj_set_style_text_color(label_to_stopwatch, lv_color_hex(0x3FB950), 0);
+            lv_obj_set_style_text_color(label_to_stopwatch, lv_color_hex(0x1F6329), 0);
             lv_obj_align(label_to_stopwatch, LV_ALIGN_CENTER, 80, 0);
 
             lv_obj_set_style_text_font(label_to_active, &lv_font_montserrat_36, 0);
             lv_label_set_text(label_to_active, LV_SYMBOL_LOOP);
-            lv_obj_set_style_text_color(label_to_active, lv_color_hex(0xa89d9a), 0);
+            lv_obj_set_style_text_color(label_to_active, lv_color_hex(0x55504E), 0);
             lv_obj_align(label_to_active, LV_ALIGN_CENTER, 0, 80);
 
             lv_obj_set_style_text_font(label_to_transmission, &lv_font_montserrat_36, 0);
             lv_label_set_text(label_to_transmission, LV_SYMBOL_DRIVE);
-            lv_obj_set_style_text_color(label_to_transmission, lv_color_hex(0xa89d9a), 0);
+            lv_obj_set_style_text_color(label_to_transmission, lv_color_hex(0x55504E), 0);
             lv_obj_align(label_to_transmission, LV_ALIGN_CENTER, -80, 0);
             break;
         case SCREEN_ACTIVE:
             lv_obj_set_style_text_font(label_to_home, &lv_font_montserrat_36, 0);
             lv_label_set_text(label_to_home, LV_SYMBOL_HOME);
-            lv_obj_set_style_text_color(label_to_home, lv_color_hex(0xa89d9a), 0);
+            lv_obj_set_style_text_color(label_to_home, lv_color_hex(0x55504E), 0);
             lv_obj_align(label_to_home, LV_ALIGN_CENTER, 0, -80);
 
             lv_obj_set_style_text_font(label_to_stopwatch, &lv_font_montserrat_36, 0);
             lv_label_set_text(label_to_stopwatch, LV_SYMBOL_PLAY);
-            lv_obj_set_style_text_color(label_to_stopwatch, lv_color_hex(0xa89d9a), 0);
+            lv_obj_set_style_text_color(label_to_stopwatch, lv_color_hex(0x55504E), 0);
             lv_obj_align(label_to_stopwatch, LV_ALIGN_CENTER, 80, 0);
 
             lv_obj_set_style_text_font(label_to_active, &lv_font_montserrat_48, 0);
             lv_label_set_text(label_to_active, LV_SYMBOL_LOOP);
-            lv_obj_set_style_text_color(label_to_active, lv_color_hex(0x3FB950), 0);
+            lv_obj_set_style_text_color(label_to_active, lv_color_hex(0x1F6329), 0);
             lv_obj_align(label_to_active, LV_ALIGN_CENTER, 0, 80);
 
             lv_obj_set_style_text_font(label_to_transmission, &lv_font_montserrat_36, 0);
             lv_label_set_text(label_to_transmission, LV_SYMBOL_DRIVE);
-            lv_obj_set_style_text_color(label_to_transmission, lv_color_hex(0xa89d9a), 0);
+            lv_obj_set_style_text_color(label_to_transmission, lv_color_hex(0x55504E), 0);
             lv_obj_align(label_to_transmission, LV_ALIGN_CENTER, -80, 0);
             break;
         case SCREEN_TRANSMISSION:
             lv_obj_set_style_text_font(label_to_home, &lv_font_montserrat_36, 0);
             lv_label_set_text(label_to_home, LV_SYMBOL_HOME);
-            lv_obj_set_style_text_color(label_to_home, lv_color_hex(0xa89d9a), 0);
+            lv_obj_set_style_text_color(label_to_home, lv_color_hex(0x55504E), 0);
             lv_obj_align(label_to_home, LV_ALIGN_CENTER, 0, -80);
 
             lv_obj_set_style_text_font(label_to_stopwatch, &lv_font_montserrat_36, 0);
             lv_label_set_text(label_to_stopwatch, LV_SYMBOL_PLAY);
-            lv_obj_set_style_text_color(label_to_stopwatch, lv_color_hex(0xa89d9a), 0);
+            lv_obj_set_style_text_color(label_to_stopwatch, lv_color_hex(0x55504E), 0);
             lv_obj_align(label_to_stopwatch, LV_ALIGN_CENTER, 80, 0);
 
             lv_obj_set_style_text_font(label_to_active, &lv_font_montserrat_36, 0);
             lv_label_set_text(label_to_active, LV_SYMBOL_LOOP);
-            lv_obj_set_style_text_color(label_to_active, lv_color_hex(0xa89d9a), 0);
+            lv_obj_set_style_text_color(label_to_active, lv_color_hex(0x55504E), 0);
             lv_obj_align(label_to_active, LV_ALIGN_CENTER,0, 80);
 
             lv_obj_set_style_text_font(label_to_transmission, &lv_font_montserrat_48, 0);
             lv_label_set_text(label_to_transmission, LV_SYMBOL_DRIVE);
-            lv_obj_set_style_text_color(label_to_transmission, lv_color_hex(0x3FB950), 0);
+            lv_obj_set_style_text_color(label_to_transmission, lv_color_hex(0x1F6329), 0);
             lv_obj_align(label_to_transmission, LV_ALIGN_CENTER, -80, 0);
             break;
         default:
@@ -676,7 +677,7 @@ void updateActiveScreen(uint16_t bpm, bool is_logging) {
 
     if (is_logging) {
         lv_label_set_text(label_status, "   Activity\n Tracking!");
-        lv_obj_set_style_text_color(label_status, lv_color_hex(0x3FB950), 0);
+        lv_obj_set_style_text_color(label_status, lv_color_hex(0x1F6329), 0);
     } else {
         lv_label_set_text(label_status, " Activity\n  Ready");
         lv_obj_set_style_text_color(label_status, lv_color_hex(0x8B949E), 0);
@@ -687,9 +688,9 @@ void updateActiveScreen(uint16_t bpm, bool is_logging) {
 void updateTransmissionScreen(bool is_transmitting) {
     if (is_transmitting) {
         lv_label_set_text(label_transmission, " Heartwatch\n--Syncing--");
-        lv_obj_set_style_text_color(label_download, lv_color_hex(0x3FB950), 0); 
+        lv_obj_set_style_text_color(label_download, lv_color_hex(0x1F6329), 0); 
     } else {
         lv_label_set_text(label_transmission, " Heartwatch\nReady To Sync");
-        lv_obj_set_style_text_color(label_download, lv_color_hex(0xa89d9a), 0); 
+        lv_obj_set_style_text_color(label_download, lv_color_hex(0x55504E), 0); 
     }
 }
