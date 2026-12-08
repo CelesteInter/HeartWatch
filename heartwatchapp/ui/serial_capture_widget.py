@@ -20,6 +20,19 @@ What it does, in plain terms:
     whether to retry.
   * Closing the panel (or the app) sets the same stop signal and then waits
     for the reader, which notices it within about 0.1 s.
+  * "Keep listening" (handoff 20), ticked before Capture: the port stays open
+    with no quiet timeout until Stop, so the watch's status keeps updating
+    while it records. A dump goes out the moment it ends (the watch's
+    "TRANSMIT_DATA -> ..." line) through `dump_finished(lines, end)`, and
+    listening goes on: a dump clears the watch, so it is saved right away
+    (handoff 18's rule). Whoever saved it calls mark_saved(end); Stop then
+    sends only the lines after the last save through `capture_finished`
+    (nothing, if none came). If the closing line is lost, or the save
+    failed, Stop still sends the dump.
+  * The watch's status line ("Recording… 0:42 (approximate)", "Idle (not
+    recording)", "Dumping…") follows the "State changed:" lines the watch
+    prints, through ml/log_dump.py's WatchState. A new capture starts it at
+    "Watch state unknown"; the recording timer is the host's clock.
 
 The actual reading is done by `read_until_idle` from sources/serial_log_reader.py, run on a
 background QThread so the GUI never freezes.
@@ -35,11 +48,13 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 
 import serial  # pyserial
 from serial.tools import list_ports
-from PySide6.QtCore import QObject, QThread, Signal, Slot
+from PySide6.QtCore import QObject, QThread, QTimer, Signal, Slot
 from PySide6.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QHBoxLayout,
     QLabel,
@@ -50,6 +65,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ..ml.log_dump import WatchState
 from ..sources.serial_log_reader import read_until_idle
 
 logger = logging.getLogger("heartwatch.serial")
@@ -59,6 +75,8 @@ NO_PORTS_TEXT = "No serial devices found — plug in the watch and press refresh
 # How long closing waits for the reader after setting the stop event. The
 # read loop checks the event about every 0.1 s, so this is generous.
 STOP_WAIT_MS = 2000
+# How often a running recording timer is redrawn.
+WATCH_TICK_MS = 1000
 
 # Reader threads that were still running after STOP_WAIT_MS when their panel
 # closed (shouldn't happen). They're kept referenced here, parentless, so the
@@ -104,7 +122,8 @@ class SerialCaptureWorker(QObject):
     finished = Signal(list)   # list[str] of captured lines (may be empty)
     failed = Signal(str)      # error message, e.g. the port doesn't exist
 
-    def __init__(self, port: str, baudrate: int, idle_timeout: float, first_byte_timeout: float,
+    def __init__(self, port: str, baudrate: int, idle_timeout: float | None,
+                 first_byte_timeout: float | None,
                  stop_event: threading.Event | None = None):
         super().__init__()
         self.port = port
@@ -134,6 +153,8 @@ class SerialCaptureWidget(QWidget):
     """Port picker + Capture/Stop buttons + status line + live log view."""
 
     capture_finished = Signal(list)  # emitted with list[str] when lines were captured
+    watch_status_changed = Signal(str)  # the status text, after each "State changed:" line
+    dump_finished = Signal(list, int)   # while listening: (lines since the last save, end index)
 
     def __init__(
         self,
@@ -155,6 +176,9 @@ class SerialCaptureWidget(QWidget):
         self._stop_event: threading.Event | None = None
         self._stopping = False                # Stop pressed, or the panel is closing
         self.last_lines: list[str] = []
+        self._listening = False
+        self._received: list[str] = []        # every line of this capture, in order
+        self._saved_upto = 0                  # lines before this index are saved
 
         self.port_combo = QComboBox()
         self.port_combo.setMinimumContentsLength(24)
@@ -167,6 +191,16 @@ class SerialCaptureWidget(QWidget):
         self.log_view = QPlainTextEdit()
         self.log_view.setReadOnly(True)
         self.log_view.setPlaceholderText("Serial output will appear here.")
+        self.keep_listening = QCheckBox("Keep listening")
+        self.keep_listening.setToolTip("Keep the port open until Stop, so the watch's status "
+                                       "keeps updating while it records.")
+        self.watch = WatchState()
+        self._clock = time.monotonic
+        self.watch_status = QLabel(self.watch.text(0.0))
+        self.watch_status.setWordWrap(True)
+        self._watch_timer = QTimer(self)
+        self._watch_timer.setInterval(WATCH_TICK_MS)
+        self._watch_timer.timeout.connect(self._refresh_watch_status)
 
         ports_row = QHBoxLayout()
         ports_row.addWidget(QLabel("Port"))
@@ -175,10 +209,15 @@ class SerialCaptureWidget(QWidget):
         top = QHBoxLayout()
         top.addWidget(self.button)
         top.addWidget(self.stop_button)
+        top.addWidget(self.keep_listening)
         top.addWidget(self.status, 1)
+        watch_row = QHBoxLayout()
+        watch_row.addWidget(QLabel("Watch:"))
+        watch_row.addWidget(self.watch_status, 1)
         layout = QVBoxLayout(self)
         layout.addLayout(ports_row)
         layout.addLayout(top)
+        layout.addLayout(watch_row)
         layout.addWidget(self.log_view)
 
         self.button.clicked.connect(self.start_capture)
@@ -229,6 +268,7 @@ class SerialCaptureWidget(QWidget):
         self.stop_button.setEnabled(running and not self._stopping)
         self.port_combo.setEnabled(not running)
         self.refresh_button.setEnabled(not running)
+        self.keep_listening.setEnabled(not running)
 
     # ---- running a capture -------------------------------------------------
 
@@ -243,17 +283,28 @@ class SerialCaptureWidget(QWidget):
         self.log_view.clear()
         self._stopping = False
         self._stop_event = threading.Event()
-        self.status.setText(f"Reading from {self.port}…")
+        self.watch.reset()                  # the port was closed: the old state may be stale
+        self._show_watch_status()
+        listening = self._listening = self.keep_listening.isChecked()
+        self._received = []
+        self._saved_upto = 0
+        if listening:
+            self.status.setText(f"Listening on {self.port}… press Stop to finish.")
+        else:
+            self.status.setText(f"Reading from {self.port}…")
 
         self._thread = QThread(self)
         self._worker = SerialCaptureWorker(
-            self.port, self.baudrate, self.idle_timeout, self.first_byte_timeout,
+            self.port, self.baudrate,
+            None if listening else self.idle_timeout,
+            None if listening else self.first_byte_timeout,
             stop_event=self._stop_event,
         )
         self._worker.moveToThread(self._thread)
 
         self._thread.started.connect(self._worker.run)
         self._worker.line_received.connect(self.log_view.appendPlainText)
+        self._worker.line_received.connect(self._on_line)
         self._worker.finished.connect(self._on_finished)
         self._worker.failed.connect(self._on_failed)
         # Tear the thread down whichever way the worker ends.
@@ -285,11 +336,44 @@ class SerialCaptureWidget(QWidget):
         self._stop_event = None
         self._update_controls()
 
+    # ---- the watch's status ------------------------------------------------------
+
+    @Slot(str)
+    def _on_line(self, line: str) -> None:
+        self._received.append(line)
+        if self.watch.feed(line, self._clock()):
+            self._show_watch_status()
+            self.watch_status_changed.emit(self.watch_status.text())
+        if self._listening and self.watch.dump_ended:
+            end = len(self._received)
+            self.dump_finished.emit(self._received[self._saved_upto:end], end)
+
+    def mark_saved(self, end: int) -> None:
+        """The lines before index `end` (from dump_finished) are saved:
+        Stop won't send them again."""
+        self._saved_upto = max(self._saved_upto, end)
+
+    def _show_watch_status(self) -> None:
+        self._refresh_watch_status()
+        if self.watch.recording:
+            self._watch_timer.start()
+        else:
+            self._watch_timer.stop()
+
+    @Slot()
+    def _refresh_watch_status(self) -> None:
+        self.watch_status.setText(self.watch.text(self._clock()))
+
     # ---- results -------------------------------------------------------------
 
     @Slot(list)
     def _on_finished(self, lines: list) -> None:
         self.last_lines = lines
+        if self._listening and self._saved_upto:
+            lines = lines[self._saved_upto:]        # the rest was saved as it ended
+            if not lines:
+                self.status.setText("Stopped — nothing new since the last save.")
+                return
         if self._stopping:
             self.status.setText(f"Stopped — captured {len(lines)} lines.")
             if lines:

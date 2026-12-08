@@ -274,16 +274,29 @@ class SessionDetailTest(unittest.TestCase):
         self.assertEqual(ranges_text(1.0, 1.0), "accel x1, gyro x1")
 
     def test_the_heart_rate_line_breaks_at_gaps(self):
-        from ..ui.sessions import _SessionHRChart
+        # The heart-rate chart moved into the Log report (handoff 20).
+        import numpy as np
+
+        from ..data import log_report
+        from ..ui.log_report_view import LogReportView
         from ..ui.theme import Theme
+
+        def hr_line(series):
+            """(breaks, points) of the Log report's heart-rate line."""
+            t = np.array([ts for ts, _ in series]) / 1000.0
+            rep = log_report.LogReport(session_id=1, kind="other", started_at=0,
+                                       duration_s=float(t[-1]), readings=0)
+            rep.hr = log_report.plot_series(t, [bpm for _, bpm in series], gap_s=log_report.HR_GAP_S)
+            view = LogReportView(rep, Theme(mode="dark"))
+            (ax,) = view.charts["hr"].axes
+            y = np.asarray(ax.lines[0].get_ydata(), dtype=float)
+            view.deleteLater()
+            return int(np.isnan(y).sum()), int((~np.isnan(y)).sum())
 
         series = [(t, 65) for t in range(0, 10_000, 1000)] + \
                  [(t, 70) for t in range(600_000, 610_000, 1000)]
-        chart = _SessionHRChart(Theme(mode="dark"), series)
-        self.assertEqual(len(chart.runs), 2)
-        self.assertEqual([len(xs) for xs, _ in chart.runs], [10, 10])
-        steady = _SessionHRChart(Theme(mode="dark"), [(t, 65) for t in range(0, 20_000, 1500)])
-        self.assertEqual(len(steady.runs), 1)
+        self.assertEqual(hr_line(series), (1, 20))                  # two runs of 10
+        self.assertEqual(hr_line([(t, 65) for t in range(0, 20_000, 1500)]), (0, 14))
 
 
 # --------------------------------------------------- 6. heart rate at 1 Hz

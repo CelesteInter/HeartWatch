@@ -152,6 +152,7 @@ class HeartWatchApp(QMainWindow):
         for b in (self.serial_capture.stop_button, self.serial_capture.refresh_button):
             b.setObjectName("GhostButton")
         self.serial_capture.capture_finished.connect(self._on_serial_capture_finished)
+        self.serial_capture.dump_finished.connect(self._on_serial_dump_finished)
         self.serial_lines: list[str] = []
 
         self._build_views()
@@ -221,6 +222,23 @@ class HeartWatchApp(QMainWindow):
         stopped: a stopped dump is still the only copy). Save the raw dump
         straight away, then open it in Import & review. If the save fails,
         say so in a dialog; the lines stay on self.serial_lines."""
+        saved = self._save_serial_lines(lines)
+        if saved is not None:
+            self._open_saved_dump(*saved)
+
+    def _on_serial_dump_finished(self, lines: list, end: int) -> None:
+        """Keep listening: a dump just ended (it cleared the watch), so save
+        it now, the same way, and tell the panel; listening goes on. If the
+        save fails the panel keeps the lines and Stop tries again."""
+        saved = self._save_serial_lines(lines)
+        if saved is None:
+            return
+        self.serial_capture.mark_saved(end)
+        self._open_saved_dump(*saved, listening=True)
+
+    def _save_serial_lines(self, lines: list):
+        """Save the lines as a raw dump: (path, parsed dump), or None after
+        saying why it couldn't be saved."""
         self.serial_lines = list(lines)
         logger.info("Serial capture finished: %d lines from %s",
                     len(self.serial_lines), self.serial_capture.port)
@@ -241,13 +259,26 @@ class HeartWatchApp(QMainWindow):
                 f"Its {len(self.serial_lines)} lines are kept in memory until the next capture "
                 "or until the app closes. The watch's memory was cleared by the dump, so don't "
                 "close the app before fixing this (e.g. free some disk space) and capturing again.")
-            return
+            return None
         self.saved_dump_path = path
-        if res.still_logging:
-            status.setText(STILL_LOGGING_TEXT)
-        else:
-            status.setText(f"Saved — {dump_summary(res)} · {path.name}")
+        return path, res
+
+    def _open_saved_dump(self, path, res, *, listening: bool = False) -> None:
+        """Say it's saved and open it in Import & review. The capture panel is
+        on that page, so going there never stops listening; but a running
+        Import keeps its form, and the status says where to find the file."""
+        status = self.serial_capture.status
+        text = STILL_LOGGING_TEXT if res.still_logging else f"Saved — {dump_summary(res)} · {path.name}"
+        busy = listening and self.importer.importing()
+        if busy:
+            text += (f" · An import is running: open {path.name} in Import & review "
+                     "when it's done")
+        if listening:
+            text += " · Still listening — press Stop to finish."
+        status.setText(text)
         status.setToolTip(str(path))
+        if busy:
+            return
         self._go_to_section([title for title, _ in SECTION_META].index("Import & review"))
         self.importer.set_file(path)
 

@@ -144,32 +144,41 @@ class TimelineChart(_CanvasHost):
         self.set_segments([])
 
     def set_segments(self, segments) -> None:
-        self.ax.clear()
-        muted, border = self.theme.c("text_muted"), self.theme.c("border")
-        self.ax.set_facecolor("none")
-        for spine in ("top", "right", "left"):
-            self.ax.spines[spine].set_visible(False)
-        self.ax.spines["bottom"].set_color(border)
-        self.ax.tick_params(colors=muted, labelsize=8)
-        self.ax.set_yticks([])
-        self.ax.xaxis.set_major_formatter(FuncFormatter(_mmss))
-        bars: dict[str, list[tuple[float, float]]] = {}
-        for start, end, label, _n in segments:
-            bars.setdefault(label, []).append((start / 1000, (end - start) / 1000))
-        for label, ranges in bars.items():
-            self.ax.broken_barh(ranges, (0, 1), facecolors=self.theme.activity_color(label),
-                                label=display_name(label))
-        if bars:
+        self.bars = draw_timeline(self.ax, self.theme, segments)
+        if self.bars:
             # From the start of the log, so time with no windows (the trimmed
             # start, a pause) shows as empty space too.
-            last = max(s + w for r in bars.values() for s, w in r)
+            last = max(s + w for r in self.bars.values() for s, w in r)
             self.ax.set_xlim(0, last + max(1.0, last * 0.01))
-            self.ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.45), ncol=len(bars),
-                           frameon=False, fontsize=8, labelcolor=muted)
+            self.ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.45), ncol=len(self.bars),
+                           frameon=False, fontsize=8, labelcolor=self.theme.c("text_muted"))
         else:
             self.ax.set_xticks([])          # nothing analysed yet: no meaningless 0:00 ticks
             self.ax.spines["bottom"].set_visible(False)
-        self.ax.set_ylim(0, 1)
-        self.bars = bars
         self.fig.subplots_adjust(left=0.02, right=0.98, top=0.95, bottom=0.45)
         self.canvas.draw_idle()
+
+
+def draw_timeline(ax, theme: Theme, segments) -> dict[str, list[tuple[float, float]]]:
+    """The Still/Walking strip on `ax`: segments (start_ms, end_ms, label, n)
+    as one row of bars in each label's activity colour, time as m:ss.
+    Clears `ax` first; leaves the x limits and legend to the caller.
+    Returns {label: [(start_s, width_s), ...]}, as drawn. TimelineChart and
+    the Log report (ui/log_report_view.py) both draw with this."""
+    ax.clear()
+    muted, border = theme.c("text_muted"), theme.c("border")
+    ax.set_facecolor("none")
+    for spine in ("top", "right", "left"):
+        ax.spines[spine].set_visible(False)
+    ax.spines["bottom"].set_color(border)
+    ax.tick_params(colors=muted, labelsize=8)
+    ax.set_yticks([])
+    ax.xaxis.set_major_formatter(FuncFormatter(_mmss))
+    bars: dict[str, list[tuple[float, float]]] = {}
+    for start, end, label, _n in segments:
+        bars.setdefault(label, []).append((start / 1000, (end - start) / 1000))
+    for label, ranges in bars.items():
+        ax.broken_barh(ranges, (0, 1), facecolors=theme.activity_color(label),
+                       label=display_name(label))
+    ax.set_ylim(0, 1)
+    return bars

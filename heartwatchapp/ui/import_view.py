@@ -681,6 +681,11 @@ class ImportView(QWidget):
     def start_ms(self) -> int | None:
         return self._start_ms
 
+    def importing(self) -> bool:
+        """True while an Import is being written (a new file would replace
+        the form under it)."""
+        return self._pending is not None and self._pending[0] in ("import", "dump-import")
+
     def dump_path(self) -> Path | None:
         """The watch dump in the form, if one is loaded."""
         return self._path if self._dump is not None else None

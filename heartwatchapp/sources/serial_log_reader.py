@@ -11,6 +11,10 @@ Read log lines from a USB serial device until it stops sending data.
     Stop button or the app quitting). It's checked on every loop pass, about
     every 0.1 s, and the lines captured so far are returned as usual.
 
+`idle_timeout` or `first_byte_timeout` set to None turns that timeout off:
+with both None the read only ends on stop_event, max_duration or a
+disconnect (the capture panel's "Keep listening").
+
 Requires: pip install pyserial (listed in heartwatchapp/requirements.txt)
 """
 
@@ -27,8 +31,8 @@ import serial  # pyserial
 def read_until_idle(
     port: str = "/dev/cu.usbmodem101",
     baudrate: int = 115200,
-    idle_timeout: float = 2.0,
-    first_byte_timeout: float = 10.0,
+    idle_timeout: Optional[float] = 2.0,
+    first_byte_timeout: Optional[float] = 10.0,
     max_duration: Optional[float] = None,
     on_line: Optional[Callable[[str], None]] = None,
     stop_event: Optional[threading.Event] = None,
@@ -64,9 +68,9 @@ def read_until_idle(
             now = time.monotonic()
             if max_duration is not None and now - start >= max_duration:
                 break
-            if last_rx is None and now - start >= first_byte_timeout:
+            if last_rx is None and first_byte_timeout is not None and now - start >= first_byte_timeout:
                 break
-            if last_rx is not None and now - last_rx >= idle_timeout:
+            if last_rx is not None and idle_timeout is not None and now - last_rx >= idle_timeout:
                 break
 
             try:

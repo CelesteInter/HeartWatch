@@ -1,7 +1,10 @@
 """Section 3 — Sessions. Filterable history backed by data/queries.py's
 list_sessions() (Avg/Peak BPM computed by data/stats.py, like the
 Dashboard's); double-clicking a row opens a detail dialog backed by
-get_session_timeline().
+get_session_timeline(). The dialog has two tabs: "Summary" (the numbers
+and the session summary) and "Log report" (ui/log_report_view.py: the
+header and the movement, model and heart-rate charts), built the first
+time that tab is opened.
 """
 
 from __future__ import annotations
@@ -9,13 +12,14 @@ from __future__ import annotations
 import datetime
 import logging
 
-from matplotlib.figure import Figure
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
     QHBoxLayout,
     QHeaderView,
+    QScrollArea,
+    QTabWidget,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -23,10 +27,10 @@ from PySide6.QtWidgets import (
 )
 
 from .. import config
-from ..data import db, queries, stats
+from ..data import db, log_report, queries, stats
 from ..data.dump_sessions import HR_CAP_NOTE
 from ..llm.worker import LlmWorker
-from .charts import _CanvasHost
+from .log_report_view import LogReportView
 from .theme import Theme
 from ..ml import spec
 from .widgets import (Card, Divider, PlaceholderState, clear_layout, heading, muted,
@@ -52,6 +56,7 @@ NOT_ENOUGH_DATA_TEXT = "Not enough data for a generated summary yet."
 HR_CAP_MARK = " *"
 
 logger = logging.getLogger("heartwatch.llm")
+report_logger = logging.getLogger("heartwatch.report")
 
 
 def _note(text: str):
@@ -209,52 +214,6 @@ def ranges_text(accel_scale, gyro_scale) -> str:
     return f"±{g:g} g / ±{d:g} °/s"
 
 
-# Heart-rate readings further apart than this are drawn as separate pieces
-# of line, so a pause in the log isn't bridged by a straight line.
-HR_GAP_MS = 2_000
-
-
-class _SessionHRChart(_CanvasHost):
-    """Static HR-over-time line for the session detail dialog."""
-
-    def __init__(self, theme: Theme, hr_series: list[tuple[int, float]], parent: QWidget | None = None):
-        super().__init__(parent)
-        self.setMinimumHeight(200)
-        fig = Figure(figsize=(5, 2.4), dpi=100)
-        fig.patch.set_alpha(0.0)
-        ax = fig.add_subplot(111)
-
-        muted_c = theme.c("text_muted")
-        border = theme.c("border")
-        ax.set_facecolor("none")
-        for spine in ("top", "right"):
-            ax.spines[spine].set_visible(False)
-        for spine in ("left", "bottom"):
-            ax.spines[spine].set_color(border)
-        ax.tick_params(colors=muted_c, labelsize=8)
-        ax.grid(True, color=border, linewidth=0.5, alpha=0.5)
-
-        # One (xs, ys) run per stretch without a gap longer than HR_GAP_MS.
-        self.runs: list[tuple[list[float], list[float]]] = []
-        if hr_series:
-            t0 = hr_series[0][0]
-            prev = None
-            for ts, bpm in hr_series:
-                if prev is None or ts - prev > HR_GAP_MS:
-                    self.runs.append(([], []))
-                self.runs[-1][0].append((ts - t0) / 1000)
-                self.runs[-1][1].append(bpm)
-                prev = ts
-            floor = min(bpm for _, bpm in hr_series) - 3
-            for xs, ys in self.runs:
-                ax.plot(xs, ys, color=theme.c("danger"), linewidth=1.6)
-                ax.fill_between(xs, ys, floor, color=theme.c("danger"), alpha=0.12)
-            ax.set_xlabel("seconds into session", color=muted_c, fontsize=8)
-
-        fig.tight_layout(pad=0.4)
-        self._mount(fig)
-
-
 class SessionDetailDialog(QDialog):
     def __init__(
         self,
@@ -262,12 +221,18 @@ class SessionDetailDialog(QDialog):
         theme: Theme,
         llm_worker: LlmWorker | None = None,
         parent: QWidget | None = None,
+        report_kwargs: dict | None = None,
     ):
+        """report_kwargs: passed to data/log_report.py's build_report() (a
+        test's db_path, captures_dir, repo_root); none means the app's own."""
         super().__init__(parent)
         self.setWindowTitle(f"Session #{session_id}")
-        self.resize(560, 460)
+        self.resize(900, 760)
         self._session_id = session_id
         self._llm_worker = llm_worker
+        self._theme = theme
+        self._report_kwargs = dict(report_kwargs or {})
+        self._report_built = False
 
         timeline = db.get_session_timeline(session_id)
         session = timeline["session"] or {}
@@ -289,23 +254,58 @@ class SessionDetailDialog(QDialog):
                 f"Ranges: {ranges_text(session.get('accel_scale'), session.get('gyro_scale'))}"
             )
         )
-        lay.addWidget(
+
+        # Summary: the counts and the session summary. The heart-rate chart
+        # is in the Log report, with the other charts on the same time axis.
+        summary = QWidget()
+        s_lay = QVBoxLayout(summary)
+        s_lay.setContentsMargins(0, 10, 0, 0)
+        s_lay.addWidget(
             muted(
                 f"IMU samples: {len(timeline['imu'])} · "
                 f"HR samples: {len(timeline['hr'])} · "
                 f"Predictions: {len(timeline['predictions'])}"
             )
         )
+        s_lay.addWidget(Divider())
+        s_lay.addWidget(self._summary_card())
+        s_lay.addStretch(1)
 
-        if timeline["hr"]:
-            lay.addWidget(_SessionHRChart(theme, timeline["hr"]))
-        else:
-            lay.addWidget(muted("No heart-rate samples recorded for this session."))
+        # Log report: filled in the first time the tab is opened.
+        self._report_scroll = QScrollArea()
+        self._report_scroll.setWidgetResizable(True)
+        report_page = QWidget()
+        self._report_layout = QVBoxLayout(report_page)
+        self._report_layout.setContentsMargins(0, 10, 8, 0)
+        self._report_scroll.setWidget(report_page)
 
-        lay.addWidget(Divider())
-        lay.addWidget(self._summary_card())
+        self.tabs = QTabWidget()
+        self.tabs.addTab(summary, "Summary")
+        self.tabs.addTab(self._report_scroll, "Log report")
+        self.tabs.currentChanged.connect(self._on_tab_changed)
+        lay.addWidget(self.tabs, 1)
 
-        lay.addStretch(1)
+    # -- Log report ----------------------------------------------------------
+    def _on_tab_changed(self, index: int) -> None:
+        if self.tabs.widget(index) is self._report_scroll and not self._report_built:
+            self._build_log_report()
+
+    def _build_log_report(self) -> None:
+        """Read the session's report (data/log_report.py, read-only) and
+        show it; if it can't be read, say why instead."""
+        self._report_built = True
+        try:
+            report = log_report.build_report(self._session_id, **self._report_kwargs)
+        except Exception as exc:  # noqa: BLE001 - shown, never a crash
+            report_logger.warning("log report for session %s failed: %s", self._session_id, exc)
+            card = Card(pad=16)
+            card.body().addWidget(_note(f"The Log report couldn't be built: {exc}"))
+            self._report_layout.addWidget(card)
+            self._report_layout.addStretch(1)
+            return
+        self._report_layout.addWidget(LogReportView(
+            report, self._theme, title=f"Session #{self._session_id}",
+            captures_dir=self._report_kwargs.get("captures_dir")))
 
     # -- Session summary: plain by default, AI-phrased if asked for ------
     #

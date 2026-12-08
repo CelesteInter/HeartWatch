@@ -51,26 +51,34 @@ def _captures_dir() -> Path | None:
         return None
 
 
+def import_formats(captures_dir: str | Path | None = None) -> dict[str, str]:
+    """{sha256 (lowercase): format} for every row of the captures folder's
+    imports.csv that has a sha256. `captures_dir` defaults to
+    config.captures_dir(). Empty if there's no such file or it can't be
+    read."""
+    folder = _captures_dir() if captures_dir is None else Path(captures_dir)
+    if folder is None:
+        return {}
+    path = Path(folder) / IMPORTS_MANIFEST
+    if not path.is_file():
+        return {}
+    try:
+        with path.open(newline="", encoding="utf-8") as f:
+            return {
+                (row.get("sha256") or "").strip().lower(): (row.get("format") or "").strip()
+                for row in csv.DictReader(f)
+                if row.get("sha256")
+            }
+    except (OSError, csv.Error, UnicodeDecodeError) as exc:
+        logger.warning("can't read %s: %s", path, exc)
+        return {}
+
+
 def dump_shas() -> frozenset[str]:
     """The sha256 of every esp-dump-v0 row in the captures folder's
     imports.csv (lowercase). Empty if there's no such file or it can't be
     read."""
-    folder = _captures_dir()
-    if folder is None:
-        return frozenset()
-    path = Path(folder) / IMPORTS_MANIFEST
-    if not path.is_file():
-        return frozenset()
-    try:
-        with path.open(newline="", encoding="utf-8") as f:
-            return frozenset(
-                (row.get("sha256") or "").strip().lower()
-                for row in csv.DictReader(f)
-                if (row.get("format") or "").strip() == DUMP_FORMAT and row.get("sha256")
-            )
-    except (OSError, csv.Error, UnicodeDecodeError) as exc:
-        logger.warning("can't read %s: %s", path, exc)
-        return frozenset()
+    return frozenset(sha for sha, fmt in import_formats().items() if fmt == DUMP_FORMAT)
 
 
 def sha_from_notes(notes: str | None) -> str | None:

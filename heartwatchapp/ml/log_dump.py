@@ -86,6 +86,81 @@ def state_change(line: str) -> tuple[str, str] | None:
     return (m[1], m[2]) if m else None
 
 
+# The watch's live status, from its latest state line (handoff 20).
+IDLE_STATES = frozenset({"DISPLAY", "SLEEP"})
+DUMPING_STATES = frozenset({"TRANSMIT_DATA"})
+WATCH_UNKNOWN_TEXT = "Watch state unknown: press a button to see it"
+WATCH_IDLE_TEXT = "Idle (not recording)"
+WATCH_DUMPING_TEXT = "Dumping…"
+
+
+def _clock_text(seconds: float) -> str:
+    s = max(0, int(seconds))
+    h, rest = divmod(s, 3600)
+    m, s = divmod(rest, 60)
+    return f"{h}:{m:02d}:{s:02d}" if h else f"{m}:{s:02d}"
+
+
+def watch_status_text(state: str | None, recording_s: float = 0.0) -> str:
+    """What the watch is doing, in plain words, for its latest state (None:
+    no state line seen yet). recording_s: how long it has been recording,
+    by the host's clock (so approximate)."""
+    if state is None:
+        return WATCH_UNKNOWN_TEXT
+    if state in STILL_LOGGING_STATES:
+        return f"Recording… {_clock_text(recording_s)} (approximate)"
+    if state in IDLE_STATES:
+        return WATCH_IDLE_TEXT
+    if state in DUMPING_STATES:
+        return WATCH_DUMPING_TEXT
+    return state
+
+
+class WatchState:
+    """The watch's latest state, from the lines it prints (read through
+    state_change()), and since when it has been recording. The recording
+    timer starts at the first switch into LOG / LOG_AND_DISPLAY; more
+    state lines between those two (a bounced press, the display toggled)
+    keep it; leaving them stops it, and a later recording starts a new
+    one. Times are the caller's clock (e.g. time.monotonic()); pure.
+
+    dump_ended is True right after the line that closes a dump (its own old
+    state TRANSMIT_DATA, its new state anything else), so a dump can be
+    saved the moment it ends; False after any other line."""
+
+    def __init__(self) -> None:
+        self.reset()
+
+    def reset(self) -> None:
+        self.state: str | None = None
+        self.recording_since: float | None = None
+        self.dump_ended = False
+
+    @property
+    def recording(self) -> bool:
+        return self.state in STILL_LOGGING_STATES
+
+    def feed(self, line: str, now: float) -> bool:
+        """Take one line; True if it was a state line."""
+        change = state_change(line)
+        self.dump_ended = False
+        if change is None:
+            return False
+        old, new = change
+        self.dump_ended = old in DUMPING_STATES and new not in DUMPING_STATES
+        if new in STILL_LOGGING_STATES:
+            if self.recording_since is None:
+                self.recording_since = now
+        else:
+            self.recording_since = None
+        self.state = new
+        return True
+
+    def text(self, now: float) -> str:
+        since = self.recording_since
+        return watch_status_text(self.state, 0.0 if since is None else now - since)
+
+
 def lost_lines_warning(n: int) -> str:
     return f"{n} line{'s were' if n != 1 else ' was'} lost over USB"
 

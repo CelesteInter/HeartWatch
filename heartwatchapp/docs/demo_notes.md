@@ -127,3 +127,109 @@ additions:
   rate in a dump is capped at 75 bpm by the current firmware; the app
   shows a note wherever a dump session's heart rate appears (see
   docs/demo_notes.md)."
+
+## Log report and live status (handoff 20)
+
+### The Log report
+
+Double-click a session (Dashboard or Sessions). The dialog has two tabs:
+**Summary** (the counts and the session summary, as before) and **Log
+report**. The Log report only reads: it never changes the session, the
+database, `imports.csv` or the capture file.
+
+At the top, in plain words:
+
+- **Duration**: how long the session is.
+- **Readings**: e.g. "6,008 readings · 3 lost over USB". For an older
+  (legacy) log there is no way to tell, so it shows "lost over USB: —".
+- **Rate assumed**: the readings per second the session was timed with
+  (100.20 Hz for watch dumps). If that differs from the rate the app uses
+  now, a warning says so. "—" for older logs.
+- **Heart rate**: how much of the log has a heart rate, and what it counts
+  ("of readings" for dumps, "of heart-rate lines" for older logs).
+- **Warnings**: from the log itself only (lines lost over USB, a missing
+  end row). "—" means none.
+
+Then three charts on the same time axis (minutes:seconds from the start),
+each with a caption under it:
+
+1. **Movement**: how hard the watch is moving (solid line, left scale) and
+   how fast it is turning (dashed line, right scale). A flat line means
+   still; a steady wave means walking. The accelerometer isn't calibrated,
+   so only the shape matters, not the level.
+2. **The model**: what it decided for each 5-second window (the coloured
+   strip, Still in violet, Walking in green) and how sure it was (the line
+   under it; higher is surer). There are no windows in the first and last
+   5 seconds.
+3. **Heart rate**: about one reading a second. A break in the line is a
+   gap of more than 2 s with no reading. Watch-dump sessions show the
+   75 bpm note under this chart.
+
+**Save report** writes one PNG of the header and all three charts, always
+in light colours (so it prints and reads well in slides). It offers
+`~/Documents/HeartWatch reports/session-<id>-log-report-<YYYYMMDD-HHMM>.png`;
+you can choose another place, but never inside the captures folder (it
+refuses and says so).
+
+Code: `data/log_report.py` (the numbers, read-only) and
+`ui/log_report_view.py` (the charts and Save report).
+
+### Live watch status
+
+Under the capture buttons, **Watch:** shows what the watch is doing, read
+from the "State changed:" lines it prints over USB:
+
+- "Recording… 1:23 (approximate)": logging (LOG or LOG_AND_DISPLAY). The
+  timer starts at the first switch into logging and keeps going when the
+  display is turned on or off; it uses the laptop's clock, so it's
+  approximate.
+- "Idle (not recording)": DISPLAY or SLEEP.
+- "Dumping…": sending its logs (TRANSMIT_DATA).
+- "Watch state unknown: press a button to see it": nothing seen yet since
+  the port was opened.
+
+### Keep listening
+
+Tick **Keep listening** before **Capture serial logs**: the port stays
+open until you press **Stop** (no "went quiet" timeout), so the status
+keeps updating while you record.
+
+- A dump is **saved the moment it ends**, the same way as a normal capture
+  ("Saved — 1 log found (0:59) · <file> · Still listening — press Stop to
+  finish."), because a dump clears the watch. It opens in Import & review
+  (the capture card is on that page, so listening goes on). If an Import
+  is running, the form isn't replaced; the status names the file to open
+  when the Import is done.
+- Two dumps while listening give two files.
+- **Stop** saves only what came after the last save (e.g. a new recording
+  starting), or nothing ("Stopped — nothing new since the last save.").
+- If the dump's last line is lost, or saving it failed, Stop saves it.
+
+Code: `ml/log_dump.py` (`WatchState`, `watch_status_text`) and
+`ui/serial_capture_widget.py`.
+
+### Deferred until the watch is back
+
+Tested so far only by replaying lines from saved dumps:
+
+- A long listen: whether keeping the port open for many minutes is reliable
+  (Test A showed opening the port does not reset the watch).
+- Live status from real button presses: bottom → "Recording…", bottom →
+  "Idle", top twice → "Dumping…" then saved.
+- Timer drift: how far the approximate recording timer is from the
+  watch's own log length.
+
+### Lines to add to README.md (handoff 20)
+
+- "Dashboard, Sessions and summaries" (line 85), after "Double-click a
+  session for its chart and a summary": "The **Log report** tab shows the
+  session's movement, what the model decided (and how sure it was) and
+  heart rate on one time axis; **Save report** writes it as a PNG to
+  `~/Documents/HeartWatch reports/`. See docs/demo_notes.md."
+- "Import & review", the USB paragraph (after "a dump clears the watch",
+  line 74): "**Watch:** under the buttons shows Recording / Idle / Dumping
+  from the watch's own lines. Tick **Keep listening** to keep the port open
+  until Stop; each dump is saved the moment it ends."
+- Project tree, `data/` entry (line 233): `log_report.py (a session's Log report: the
+  numbers, read-only)`; `ui/` entry (line 225): `log_report_view.py (the Log report
+  tab and Save report)`.
