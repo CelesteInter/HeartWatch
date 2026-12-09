@@ -280,6 +280,19 @@ def list_imported_sessions(path: str | Path | None = None, limit: int = 200) -> 
     return out
 
 
+def is_imported_session(session_id: int, path: str | Path | None = None) -> bool:
+    """True if session `session_id` was made by the capture import: device
+    "capture-import", or notes "capture <path> sha256:<hex>" as
+    ml/capture_import.py writes them. False if there's no such session.
+    Reads only."""
+    with contextlib.closing(_connect(path)) as conn:
+        row = conn.execute("SELECT device_id, notes FROM sessions WHERE id = ?",
+                           (session_id,)).fetchone()
+    if row is None:
+        return False
+    return row["device_id"] == IMPORT_DEVICE_ID or bool(_IMPORT_NOTES_RE.match(row["notes"] or ""))
+
+
 # Appended to the notes of a session closed by close_orphan_sessions().
 ORPHAN_NOTE = "Closed on next launch (the app did not exit cleanly)."
 _SAMPLE_TABLES = ("hr_samples", "imu_samples", "predictions")

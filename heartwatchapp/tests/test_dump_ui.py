@@ -139,10 +139,11 @@ class DumpTableTest(DumpViewCase):
         self.assertEqual(got, want)
         self.assertEqual([v.dump_table.cellWidget(r, iv.COL_LABEL).currentText() for r in range(3)],
                          ["unlabeled"] * 3)
-        # Ranges first, as for any file.
-        self.assertFalse(v.import_button.isEnabled())
-        self.assertFalse(v.why_label.isHidden())
-        self.assertEqual(v.why_label.text(), iv.WHY_TEXT)
+        # A dump's ranges are the watch's (preselected), so the analysis
+        # starts at once; the single-file "choose ranges" line stays hidden.
+        self.assertEqual((v.accel_range.currentData(), v.gyro_range.currentData()), (2, 250))
+        self.assertTrue(v.why_label.isHidden())
+        self.assertTrue(wait_for(self.app, v.import_button.isEnabled), v.error_label.text())
 
     def test_too_short_rows_are_shown_unticked_and_disabled(self):
         from ..ui import import_view as iv
@@ -335,7 +336,7 @@ class DumpImportUiTest(DumpViewCase):
         self.assertEqual((self.files(), self.counts()), before)
         self.assertIn("Nothing was imported: log 1: already imported", v.error_label.text())
         self.assertIn("would be refused: already imported", self.cell(v, 0, iv.COL_RESULT))
-        self.assertEqual(self.cell(v, 1, iv.COL_RESULT), "")
+        self.assertTrue(self.cell(v, 1, iv.COL_RESULT).startswith("not imported · model: "))
         self.assertTrue(v.import_button.isEnabled())                 # untick log 1 and try again
         v.dump_table.item(0, iv.COL_IMPORT).setCheckState(Qt.Unchecked)
         self.import_and_wait(v)
@@ -416,6 +417,259 @@ class DumpImportUiTest(DumpViewCase):
         self.import_and_wait(v)
         self.assertRegex(self.cell(v, 1, iv.COL_RESULT), r"^imported as session \d+$")
         self.assertEqual(self.counts()["sessions"], 2)
+
+
+class ImportReviewClarityTest(DumpViewCase):
+    """Handoff "Import & review clarity": a demo visitor must see what to do
+    next, what the model said and what Label means, without help."""
+
+    def preview(self, v, number):
+        a = v._dump_analyses[number]
+        top, k = a.counts.most_common(1)[0]
+        return f"not imported · model: {top} {k}/{len(a.rows)}"
+
+    def next_step(self, v):
+        self.assertFalse(v.dump_next_label.isHidden())
+        return v.dump_next_label.text()
+
+    # A1 -- ranges preselected for a dump
+    def test_a_dump_preselects_the_watch_ranges_and_analyzes_at_once(self):
+        from ..ui import import_view as iv
+
+        v = self.dump_view(ranges=False)
+        self.assertEqual((v.accel_range.currentData(), v.gyro_range.currentData()),
+                         (iv.DUMP_ACCEL_RANGE_G, iv.DUMP_GYRO_RANGE_DPS))
+        self.assertEqual((iv.DUMP_ACCEL_RANGE_G, iv.DUMP_GYRO_RANGE_DPS), (2, 250))
+        self.assertTrue(wait_for(self.app, v.import_button.isEnabled), v.error_label.text())
+        self.assertEqual(sorted(n for n, a in v._dump_analyses.items() if not isinstance(a, str)),
+                         [1, 2])
+        choose(v.accel_range, 4)                                     # still editable
+        self.assertTrue(wait_for(self.app, v.import_button.isEnabled))
+        self.assertEqual(v.accel_range.currentData(), 4)
+
+    def test_a_chosen_range_is_kept_when_a_dump_loads(self):
+        v = self.view(self.real_worker(), self.writer)
+        choose(v.accel_range, 4)
+        v.set_file(self.save())
+        self.assertEqual((v.accel_range.currentData(), v.gyro_range.currentData()), (4, 250))
+
+    def test_a_legacy_file_after_a_dump_still_asks_for_ranges(self):
+        from ..ui import import_view as iv
+
+        v = self.dump_view(ranges=False)
+        v.set_file(write_capture(self.dir / "in" / "legacy.txt", moving(300)))
+        self.assertIsNone(v.accel_range.currentData())
+        self.assertIsNone(v.gyro_range.currentData())
+        self.assertFalse(v.why_label.isHidden())
+        self.assertEqual(v.why_label.text(), iv.WHY_TEXT)
+        self.assertFalse(v.import_button.isEnabled())
+
+    # A2 -- Result is never blank
+    def test_result_names_the_models_answer_once_analyzed(self):
+        from ..ui import import_view as iv
+
+        v = self.dump_view(worker=self.real_worker(labels=("Still", "Walking", "Still")))
+        for r, n in ((0, 1), (1, 2)):
+            with self.subTest(log=n):
+                text = self.cell(v, r, iv.COL_RESULT)
+                self.assertEqual(text, self.preview(v, n))
+                self.assertIn("Still", text)
+        self.assertEqual(self.cell(v, 2, iv.COL_RESULT), iv.TOO_SHORT_TEXT)
+
+    def test_result_asks_for_ranges_then_says_analyzing(self):
+        from ..ui import import_view as iv
+
+        v = self.dump_view(ranges=False)
+        v.accel_range.setCurrentIndex(0)                             # the user clears a range
+        for r in range(2):
+            self.assertEqual(self.cell(v, r, iv.COL_RESULT), "choose sensor ranges")
+        self.assertEqual(self.cell(v, 2, iv.COL_RESULT), iv.TOO_SHORT_TEXT)
+        self.assertIn("Choose both sensor ranges", self.next_step(v))
+        self.assertTrue(v.why_label.isHidden())                      # said once, in the table's line
+        choose(v.accel_range, 2)
+        self.assertEqual(self.cell(v, 0, iv.COL_RESULT), "analyzing…")
+        self.assertTrue(wait_for(self.app, v.import_button.isEnabled))
+        self.assertTrue(self.cell(v, 0, iv.COL_RESULT).startswith("not imported · model: "))
+
+    def test_no_row_is_ever_blank_through_a_whole_import(self):
+        from ..ui import import_view as iv
+
+        v = self.dump_view()
+        v.wearer.setText("")
+        seen = []
+
+        def rows():
+            seen.append([self.cell(v, r, iv.COL_RESULT) for r in range(3)])
+
+        rows()
+        v.wearer.setText("Bobby")
+        v.import_button.click()
+        rows()
+        self.assertEqual(seen[-1][:2], ["importing…"] * 2)
+        self.assertTrue(wait_for(self.app, lambda: v._pending is None))
+        rows()
+        self.assertRegex(seen[-1][0], r"^imported as session \d+$")
+        for snapshot in seen:
+            self.assertTrue(all(snapshot), snapshot)
+
+    # A3 -- Label is the user's own tag
+    def test_label_column_says_it_is_the_users_own_tag(self):
+        from ..ui import import_view as iv
+
+        v = self.dump_view(ranges=False)
+        header = v.dump_table.horizontalHeaderItem(iv.COL_LABEL)
+        self.assertEqual(header.text(), "Your label (optional)")
+        self.assertEqual(header.toolTip(), iv.LABEL_TOOLTIP)
+        self.assertIn("The model labels the log itself", iv.LABEL_TOOLTIP)
+        self.assertEqual(v.dump_table.cellWidget(0, iv.COL_LABEL).toolTip(), iv.LABEL_TOOLTIP)
+        self.assertFalse(v.dump_label_hint.isHidden())
+        self.assertEqual(v.dump_label_hint.text(), iv.LABEL_HINT)
+
+    def test_the_label_column_fits_its_header(self):
+        from ..ui.theme import Theme
+
+        from ..ui import import_view as iv
+
+        v = self.dump_view(ranges=False)
+        v.setStyleSheet(Theme("dark").stylesheet())
+        v.resize(1166, 1300)
+        v.show()
+        self.addCleanup(v.close)
+        self.app.processEvents()
+        header = v.dump_table.horizontalHeader()
+        text = v.dump_table.horizontalHeaderItem(iv.COL_LABEL).text()
+        self.assertGreaterEqual(v.dump_table.columnWidth(iv.COL_LABEL),
+                                header.fontMetrics().horizontalAdvance(text))
+
+    # A4 -- one next-step line
+    def test_next_step_line_and_import_button(self):
+        from ..ui import import_view as iv
+
+        v = self.dump_view()
+        self.assertTrue(v.import_button.isEnabled())
+        self.assertEqual(self.next_step(v), "2 logs ready. Click Import to add them as sessions.")
+        v.wearer.setText("  ")
+        self.assertFalse(v.import_button.isEnabled())
+        self.assertEqual(self.next_step(v), "2 logs ready. Enter a Wearer to import.")
+        v.wearer.setText("Bobby")
+        self.assertTrue(v.import_button.isEnabled())
+        v.dump_table.item(1, iv.COL_IMPORT).setCheckState(Qt.Unchecked)
+        self.assertEqual(self.next_step(v), "1 log ready. Click Import to add it as a session.")
+        v.dump_table.item(0, iv.COL_IMPORT).setCheckState(Qt.Unchecked)
+        self.assertFalse(v.import_button.isEnabled())
+        self.assertEqual(self.next_step(v), "Tick at least one log to import.")
+        v.wearer.setText("")
+        self.assertEqual(self.next_step(v), "Tick at least one log to import.")
+
+    def test_next_step_after_everything_is_imported(self):
+        v = self.dump_view()
+        self.import_and_wait(v)
+        self.assertFalse(v.import_button.isEnabled())
+        self.assertEqual(self.next_step(v), "Every log that can be imported is in. "
+                                            "Open them from Previous imports or Sessions.")
+
+    def test_the_preflight_check_still_refuses_an_empty_wearer(self):
+        from ..ml.capture_import import ImportRequest
+        from ..ml.dump_import import DumpImportError, import_dump
+
+        with self.assertRaisesRegex(DumpImportError, "wearer is required"):
+            import_dump(self.save(), {1: ImportRequest(2, 250, " ", "left", "unknown")},
+                        classifier=V2StubClassifier(), writer=self.writer, **self.kwargs())
+
+    # A5 -- an unexpected error fills Result
+    def test_an_unexpected_import_error_fills_each_requested_row(self):
+        from ..ui import import_view as iv
+
+        worker = self.real_worker()
+
+        def boom(path, requests):
+            raise RuntimeError("simulated disk error")
+
+        worker._dump_import_fn = boom
+        v = self.dump_view(worker=worker)
+        v.dump_table.item(1, iv.COL_IMPORT).setCheckState(Qt.Unchecked)
+        with self.assertLogs("heartwatch.import", "ERROR"):
+            self.import_and_wait(v)
+        self.assertEqual(self.cell(v, 0, iv.COL_RESULT), "failed: unexpected error: simulated disk error")
+        self.assertEqual(self.cell(v, 1, iv.COL_RESULT), self.preview(v, 2))   # not requested
+        self.assertEqual(v.error_label.text(), "unexpected error: simulated disk error")
+        self.assertEqual(self.counts()["sessions"], 0)
+        # Still importable: tick and try again with the real import.
+        self.assertEqual(v.checked_logs(), [1])
+        worker._dump_import_fn = worker._import_dump
+        self.import_and_wait(v)
+        self.assertRegex(self.cell(v, 0, iv.COL_RESULT), r"^imported as session \d+$")
+
+
+class GreyedRowReasonTest(DumpViewCase):
+    """Import follow-ups B1-B2: a greyed row says why when hovered, and a log
+    whose session was deleted (imports.csv row left behind) says so."""
+
+    def tips(self, v, row):
+        from ..ui import import_view as iv
+
+        t = v.dump_table
+        return (t.item(row, iv.COL_IMPORT).toolTip(), t.cellWidget(row, iv.COL_START).toolTip(),
+                t.cellWidget(row, iv.COL_LABEL).toolTip())
+
+    def session_ids(self):
+        conn = sqlite3.connect(self.db_path)
+        try:
+            return [r[0] for r in conn.execute("SELECT id FROM sessions ORDER BY started_at")]
+        finally:
+            conn.close()
+
+    def test_importable_rows_have_no_reason_tooltip(self):
+        from ..ui import import_view as iv
+
+        v = self.dump_view()
+        self.assertEqual(self.tips(v, 0), ("", iv.START_TOOLTIP, iv.LABEL_TOOLTIP))
+        # The too-short log can't be imported: its box says why; its
+        # editors stay as they are (it was never imported).
+        self.assertEqual(self.tips(v, 2), (iv.TOO_SHORT_TEXT, iv.START_TOOLTIP, iv.LABEL_TOOLTIP))
+
+    def test_imported_rows_name_their_session_when_hovered(self):
+        v = self.dump_view()
+        path = v.dump_path()
+        self.import_and_wait(v)
+        first, second = self.session_ids()
+        self.assertEqual(self.tips(v, 0), (f"imported as session {first}",) * 3)
+        self.assertEqual(self.tips(v, 1), (f"imported as session {second}",) * 3)
+        # Reopened: the same, as "already imported".
+        v.set_file(path)
+        self.assertTrue(wait_for(self.app, lambda: v._pending is None))
+        self.assertEqual(self.tips(v, 0), (f"already imported as session {first}",) * 3)
+        self.assertEqual(self.tips(v, 1), (f"already imported as session {second}",) * 3)
+
+    def test_the_tooltip_clears_when_a_row_can_be_imported_again(self):
+        from ..ui import import_view as iv
+
+        v = self.dump_view()
+        self.import_and_wait(v)
+        self.assertTrue(self.tips(v, 0)[0])
+        v._dump_result.pop(1)                 # as if log 1 were importable again
+        v._refresh_dump_rows()
+        self.assertEqual(self.tips(v, 0), ("", iv.START_TOOLTIP, iv.LABEL_TOOLTIP))
+        self.assertTrue(v.dump_table.item(0, iv.COL_IMPORT).flags() & Qt.ItemIsEnabled)
+
+    def test_a_deleted_sessions_log_says_it_cant_be_imported_again(self):
+        from ..ui import import_view as iv
+
+        v = self.dump_view()
+        path = v.dump_path()
+        self.import_and_wait(v)
+        first, second = self.session_ids()
+        self.writer.delete_session(first)     # what Settings > Developer > Delete session does
+        v.set_file(path)
+        self.assertTrue(wait_for(self.app, lambda: v._pending is None))
+        self.assertEqual(self.cell(v, 0, iv.COL_RESULT), iv.RESULT_ORPHAN)
+        self.assertEqual(self.tips(v, 0), (iv.RESULT_ORPHAN,) * 3)
+        check = v.dump_table.item(0, iv.COL_IMPORT)
+        self.assertEqual(check.checkState(), Qt.Unchecked)
+        self.assertFalse(check.flags() & Qt.ItemIsEnabled)
+        self.assertEqual(self.cell(v, 1, iv.COL_RESULT), f"already imported as session {second}")
+        self.assertEqual(v.checked_logs(), [])
+        self.assertFalse(v.import_button.isEnabled())
 
 
 class LegacyImportUnchangedTest(DumpViewCase):
@@ -559,6 +813,41 @@ class WindowCaptureTest(TempDirTest):
         self.assertEqual(self.window.importer.dump_path(), second)
         self.assertTrue(first.is_file())                            # still there to pick by hand
         self.assertEqual(self.window.importer.dump_table.rowCount(), 1)
+
+    def test_a_new_capture_notes_the_previous_unimported_dump(self):
+        # A6: Keep listening -- the next visitor's dump must not silently
+        # drop the previous visitor's logs.
+        v = self.window.importer
+        self.panel.capture_finished.emit(BOOT + dump_lines([(moving(rows_for(30)), 70),
+                                                            (moving(rows_for(20), 1), 70),
+                                                            (moving(rows_for(4), 2), 0)]))
+        first = self.window.saved_dump_path
+        self.assertTrue(v.dump_replaced_label.isHidden())
+        self.panel.capture_finished.emit(BOOT + dump_lines([(moving(rows_for(25), 3), 66)]))
+        second = self.window.saved_dump_path
+        self.assertEqual(v.dump_path(), second)                     # the new dump still loads
+        self.assertTrue(first.is_file())
+        self.assertFalse(v.dump_replaced_label.isHidden())
+        self.assertEqual(v.dump_replaced_label.text(),
+                         f"The previous dump (2 logs, not imported) is saved in captures/dumps as "
+                         f"{first.name} and can be reopened with Choose file….")
+        self.assertEqual(v.dump_replaced_label.toolTip(), str(first))
+        # Picking a file by hand starts clean.
+        v.set_file(second)
+        self.assertTrue(v.dump_replaced_label.isHidden())
+
+    def test_no_note_when_the_previous_dump_was_imported_or_too_short(self):
+        from ..ml.capture_import import ImportRequest
+        from ..ml.dump_import import import_dump
+
+        v = self.window.importer
+        self.panel.capture_finished.emit(list(self.lines))           # 0:29 + a too-short log
+        import_dump(self.window.saved_dump_path,
+                    {1: ImportRequest(2, 250, "Bobby", "left", "unknown")},
+                    classifier=V2StubClassifier(), writer=self.writer, **self.window.import_options)
+        self.panel.capture_finished.emit(list(self.lines))           # reload: log 1 is imported
+        self.panel.capture_finished.emit(BOOT + dump_lines([(moving(rows_for(25), 3), 66)]))
+        self.assertTrue(v.dump_replaced_label.isHidden(), v.dump_replaced_label.text())
 
     def test_a_recaptured_or_reloaded_dump_shows_imported_logs_as_imported(self):
         from ..ml.capture_import import ImportRequest

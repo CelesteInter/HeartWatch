@@ -85,6 +85,8 @@ NOTE_TEXT = ("Sitting and Standing both show as Still. "
              "Running shows as Walking: the model has no Running class yet. "
              "That needs recordings at ±8 g and a new model.")
 LABEL_HINT = "Always saved as use=exclude: an imported file never goes into training."
+LABEL_TOOLTIP = ("Optional. The model labels the log itself when you import; "
+                 "this is only your own tag.")
 OUTSIDE_HINT = (f"This start is outside the Dashboard's {RANGE_TEXT.lower()}, so the Dashboard "
                 "won't show this session. Use \"Set to now\" if that's not what you want.")
 WHY_TEXT = "Choose both sensor ranges to analyze the file."
@@ -95,9 +97,25 @@ PLACEMENT_GAP_MS = 60_000
 # -- watch dumps (handoff 18) --
 TOO_SHORT_TEXT = "too short for an activity reading"
 DUMP_COLUMNS = ["Import", "Log", "Duration", "Rows", "HR", "Warnings", "Approximate start",
-                "Label", "Result"]
+                "Your label (optional)", "Result"]
 (COL_IMPORT, COL_LOG, COL_DURATION, COL_ROWS, COL_HR, COL_WARNINGS, COL_START, COL_LABEL,
  COL_RESULT) = range(len(DUMP_COLUMNS))
+# The dump firmware never writes the IMU range registers, so its readings are
+# always at the MPU-6500 power-on defaults (log_dump.DUMP_HARDWARE_NOTE). A
+# dump starts with these chosen; they stay editable.
+DUMP_ACCEL_RANGE_G, DUMP_GYRO_RANGE_DPS = 2, 250
+# A dump row's Result before Import has said anything about it.
+RESULT_CHOOSE_RANGES = "choose sensor ranges"
+RESULT_ANALYZING = "analyzing…"
+RESULT_IMPORTING = "importing…"
+RESULT_NOT_ANALYZED = "not analyzed"
+# A log whose imports.csv row has no session any more (deleted from
+# Settings > Developer, which deletes database rows only): the duplicate
+# check still refuses it.
+RESULT_ORPHAN = ("in imports.csv, but its session was deleted — "
+                 "this log can't be imported again yet.")
+START_TOOLTIP = "Approximate start: the watch doesn't record the time"
+HEADER_PAD_X = 6          # px, theme.py's data-table header padding (left and right)
 
 
 def rate_caption() -> str:
@@ -442,6 +460,10 @@ class ImportView(QWidget):
         # log number -> (imported?, result text) after an Import
         self._dump_result: dict[int, tuple[bool, str]] = {}
         self._dump_unticked: set[int] = set()   # logs the user unticked; kept unticked
+        self._dump_importing: set[int] = set()  # logs of the dump Import now running
+        # Range combos this view set to the dump defaults (not the user):
+        # a single file loaded next goes back to "Choose…" for them.
+        self._preset_combos: list[QComboBox] = []
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -478,6 +500,7 @@ class ImportView(QWidget):
 
         self.wearer = QLineEdit()
         self.wearer.setPlaceholderText("who wore the watch (required)")
+        self.wearer.textChanged.connect(self._on_wearer_changed)
         form.addRow("Wearer", self.wearer)
         self.wrist = _choice_combo(WRISTS, "unknown")
         form.addRow("Wrist", self.wrist)
@@ -571,13 +594,25 @@ class ImportView(QWidget):
         self.dump_warnings_label.setStyleSheet(f"color: {self.theme.c('warning')};")
         self.dump_info_label = muted("")
         self.dump_info_label.setWordWrap(True)
+        # A new capture replaced a dump whose logs weren't imported (A6).
+        self.dump_replaced_label = QLabel("")
+        self.dump_replaced_label.setWordWrap(True)
+        self.dump_replaced_label.setStyleSheet(f"color: {self.theme.c('warning')};")
+        self.dump_replaced_label.hide()
+        # What to do next, in one line (_update_dump_controls).
+        self.dump_next_label = QLabel("")
+        self.dump_next_label.setWordWrap(True)
+        self.dump_next_label.setStyleSheet("font-weight: 600;")
+        lay.addWidget(self.dump_replaced_label)
         lay.addWidget(self.dump_warnings_label)
         lay.addWidget(self.dump_info_label)
+        lay.addWidget(self.dump_next_label)
 
         self.dump_table = QTableWidget(0, len(DUMP_COLUMNS))
         self.dump_table.setObjectName("DataTable")          # theme.py's data-table styles
         self.dump_table.setAlternatingRowColors(True)
         self.dump_table.setHorizontalHeaderLabels(DUMP_COLUMNS)
+        self.dump_table.horizontalHeaderItem(COL_LABEL).setToolTip(LABEL_TOOLTIP)
         self.dump_table.verticalHeader().setVisible(False)
         self.dump_table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.dump_table.setSelectionMode(QAbstractItemView.SingleSelection)
@@ -592,6 +627,9 @@ class ImportView(QWidget):
         self.dump_table.currentCellChanged.connect(self._on_dump_row_selected)
         lay.addWidget(self.dump_table)
 
+        self.dump_label_hint = muted(LABEL_HINT)
+        self.dump_label_hint.setWordWrap(True)
+        lay.addWidget(self.dump_label_hint)
         self.rate_label = muted(rate_caption())
         lay.addWidget(self.rate_label)
         start_row = QHBoxLayout()
@@ -674,9 +712,34 @@ class ImportView(QWidget):
         self._analysis = None
         self.status_label.setText("")
         self.error_label.setText("")
-        self._load_dump() if log_dump.looks_like_dump(self._path) else self._clear_dump()
+        self.dump_replaced_label.hide()
+        if log_dump.looks_like_dump(self._path):
+            self._load_dump()
+        else:
+            self._clear_dump()
+            self._unset_preset_ranges()
         self._maybe_analyze()
         self._update_controls()
+
+    def unimported_dump(self) -> tuple[Path, int] | None:
+        """The loaded dump and how many of its logs could still be imported
+        (not too short, unreadable or already imported), or None if there
+        are none -- what a new capture replacing it would drop from view."""
+        if self._dump is None:
+            return None
+        n = sum(1 for log in self._dump.logs if self._blocked_reason(log) is None
+                and not self._dump_result.get(log.number, (False, ""))[0])
+        return (self._path, n) if n else None
+
+    def note_replaced_dump(self, path, n: int) -> None:
+        """Say that a new capture replaced a dump with `n` logs not imported;
+        its file is still in the captures folder. Cleared by the next file."""
+        name = Path(path).name
+        self.dump_replaced_label.setText(
+            f"The previous dump ({n} log{'s' if n != 1 else ''}, not imported) is saved in "
+            f"captures/dumps as {name} and can be reopened with Choose file….")
+        self.dump_replaced_label.setToolTip(str(path))
+        self.dump_replaced_label.show()
 
     def start_ms(self) -> int | None:
         return self._start_ms
@@ -745,6 +808,7 @@ class ImportView(QWidget):
             self.set_file(path)
 
     def _on_ranges_changed(self, *_args) -> None:
+        self._preset_combos = []            # the user has chosen: keep what they see
         self._analysis = None
         self.error_label.setText("")
         if self._dump is not None:
@@ -760,6 +824,8 @@ class ImportView(QWidget):
         if self._path is None or accel is None or gyro is None:
             self._pending = None
             self._set_busy(False)
+            if self._dump is not None:
+                self._refresh_dump_rows()
             return
         if self._dump is not None:
             if not self._dump.logs:
@@ -768,6 +834,7 @@ class ImportView(QWidget):
                 return
             rid = self.worker.request_dump_analysis(self._path, accel, gyro)
             self._pending = ("dump-analyze", rid)
+            self._refresh_dump_rows()
         else:
             rid = self.worker.request_analysis(self._path, accel, gyro)
             self._pending = ("analyze", rid)
@@ -824,6 +891,13 @@ class ImportView(QWidget):
             self._analysis = None
         if kind == "dump-analyze":
             self._dump_analyses = {}
+        if kind == "dump-import":
+            # An unexpected error (not a refusal): every log asked for says so.
+            for n in self._dump_importing:
+                self._dump_result[n] = (False, f"failed: {message}")
+            self._dump_importing = set()
+        if kind in ("dump-analyze", "dump-import") and self._dump is not None:
+            self._refresh_dump_rows()
         self.error_label.setText(message)
         self._update_controls()
 
@@ -848,7 +922,13 @@ class ImportView(QWidget):
                 self._analysis = None
                 self._dump_analyses = {}
                 self._set_busy(False)
+                if self._dump is not None:
+                    self._refresh_dump_rows()
                 self._update_controls()
+
+    def _on_wearer_changed(self, *_args) -> None:
+        if self._dump is not None:          # a dump's Import needs a Wearer (A4)
+            self._update_controls()
 
     def _on_previous_clicked(self, item: QListWidgetItem) -> None:
         self.show_session(item.data(Qt.UserRole))
@@ -943,6 +1023,7 @@ class ImportView(QWidget):
         self._dump = None
         self._dump_analyses, self._dump_starts, self._dump_result = {}, {}, {}
         self._dump_unticked = set()
+        self._dump_importing = set()
         self._clear_dump_results()
         self.dump_table.setRowCount(0)
         self.dump_place_label.hide()
@@ -956,6 +1037,7 @@ class ImportView(QWidget):
             self.error_label.setText(f"{self._path.name}: {e}")
             return
         self._dump = res
+        self._preselect_dump_ranges()
         self._mark_already_imported()
         anchor = self._mtime_ms if self._mtime_ms is not None else self._now_ms()
         starts = log_dump.default_starts(res.logs, anchor)
@@ -975,11 +1057,34 @@ class ImportView(QWidget):
         if not res.logs:
             self.error_label.setText(f"{self._path.name}: no readings in this dump")
 
+    def _preselect_dump_ranges(self) -> None:
+        """A1: a range still at "Choose…" gets the watch's (the dump
+        firmware's power-on defaults), so the analysis starts at once. A
+        range the user chose is left alone. Signals are blocked: set_file
+        starts the analysis itself."""
+        for combo, value in ((self.accel_range, DUMP_ACCEL_RANGE_G),
+                             (self.gyro_range, DUMP_GYRO_RANGE_DPS)):
+            if combo.currentData() is None:
+                combo.blockSignals(True)
+                combo.setCurrentIndex(combo.findData(value))
+                combo.blockSignals(False)
+                self._preset_combos.append(combo)
+
+    def _unset_preset_ranges(self) -> None:
+        """A single (older USB-stream) file has no known ranges: any range
+        the dump preset, and the user never touched, goes back to "Choose…"."""
+        for combo in self._preset_combos:
+            combo.blockSignals(True)
+            combo.setCurrentIndex(0)
+            combo.blockSignals(False)
+        self._preset_combos = []
+
     def _mark_already_imported(self) -> None:
         """Logs whose file is already in imports.csv load as done: greyed
         out, unticked, "already imported as session K" (K from the session
-        notes in the database). Unticked, they're never checked for
-        overlaps either -- their own session isn't one."""
+        notes in the database), or RESULT_ORPHAN when no session has it
+        any more. Unticked, they're never checked for overlaps either --
+        their own session isn't one."""
         try:
             done = self.worker.imported_logs(self._dump)
         except (OSError, csv.Error, CaptureImportError) as e:
@@ -996,7 +1101,7 @@ class ImportView(QWidget):
         for n, sha in done.items():
             sid = by_sha.get(sha)
             self._dump_result[n] = (True, f"already imported as session {sid}" if sid is not None
-                                    else "already imported")
+                                    else RESULT_ORPHAN)
 
     def _fill_dump_table(self) -> None:
         t = self.dump_table
@@ -1015,10 +1120,11 @@ class ImportView(QWidget):
             edit = QDateTimeEdit(QDateTime.fromMSecsSinceEpoch(self._dump_starts[log.number]))
             edit.setDisplayFormat("yyyy-MM-dd HH:mm:ss")
             edit.setCalendarPopup(True)
-            edit.setToolTip("Approximate start: the watch doesn't record the time")
+            edit.setToolTip(START_TOOLTIP)
             edit.dateTimeChanged.connect(lambda v, n=log.number: self._on_dump_start_edited(n, v))
             t.setCellWidget(r, COL_START, edit)
             label = QComboBox()
+            label.setToolTip(LABEL_TOOLTIP)
             label.addItem("unlabeled", None)
             for c in CLASSES:
                 label.addItem(c, c)
@@ -1030,13 +1136,16 @@ class ImportView(QWidget):
     def _fit_editor_columns(self) -> None:
         """Widen Approximate start and Label to their editors. Content-based
         sizing doesn't count the cell's padding, which comes off the editor
-        and cut its text short ("2026-12-01 16:13:1", "unlabele")."""
+        and cut its text short ("2026-12-01 16:13:1", "unlabele"). Never
+        narrower than the header's own text ("Your label (optional)")."""
         t = self.dump_table
+        metrics = t.horizontalHeader().fontMetrics()
         for col in (COL_START, COL_LABEL):
             hints = [t.cellWidget(r, col).sizeHint().width() for r in range(t.rowCount())
                      if t.cellWidget(r, col) is not None]
             if hints:
-                t.setColumnWidth(col, max(hints) + 2 * DATA_TABLE_PAD_X + 2)   # + grid line
+                header = metrics.horizontalAdvance(DUMP_COLUMNS[col]) + 2 * HEADER_PAD_X + 2
+                t.setColumnWidth(col, max(max(hints) + 2 * DATA_TABLE_PAD_X + 2, header))  # + grid line
 
     def showEvent(self, event) -> None:  # noqa: N802
         # The stylesheet may change the editors' size hints once they are shown.
@@ -1066,9 +1175,14 @@ class ImportView(QWidget):
                 warnings.append("no end row: may be incomplete")
             t.item(r, COL_WARNINGS).setText("; ".join(warnings))
             t.item(r, COL_WARNINGS).setToolTip("; ".join(warnings))
-            ok, text = self._dump_result.get(log.number, (False, ""))
-            t.item(r, COL_RESULT).setText(text)
-            t.item(r, COL_RESULT).setToolTip(text)
+            ok, _ = self._dump_result.get(log.number, (False, ""))
+            text = self._result_text(log, reason)
+            result = t.item(r, COL_RESULT)
+            result.setText(text)
+            result.setToolTip(text)
+            # A log that can't be imported keeps its reason greyed out.
+            result.setFlags(Qt.ItemIsSelectable if reason and not ok
+                            else Qt.ItemIsEnabled | Qt.ItemIsSelectable)
             importable = reason is None and not ok
             check = t.item(r, COL_IMPORT)
             flags = Qt.ItemIsUserCheckable | Qt.ItemIsSelectable
@@ -1078,9 +1192,36 @@ class ImportView(QWidget):
             else:
                 check.setCheckState(Qt.Unchecked if log.number in self._dump_unticked
                                     else Qt.Checked)
-            for col in (COL_START, COL_LABEL):
-                t.cellWidget(r, col).setEnabled(not ok)
+            # B1: a greyed row says why when hovered (its Result text);
+            # cleared again once the row can be imported.
+            check.setToolTip("" if importable else text)
+            for col, own_tip in ((COL_START, START_TOOLTIP), (COL_LABEL, LABEL_TOOLTIP)):
+                editor = t.cellWidget(r, col)
+                editor.setEnabled(not ok)
+                editor.setToolTip(text if ok else own_tip)
         t.blockSignals(False)
+
+    def _result_text(self, log, reason: str | None) -> str:
+        """A2: a row's Result is never blank. What Import did, if it has
+        run; otherwise where the log stands (needs ranges, analyzing, what
+        the model says, or why it can't be imported)."""
+        if log.number in self._dump_result:
+            return self._dump_result[log.number][1]
+        kind = self._pending[0] if self._pending else None
+        if kind == "dump-import" and log.number in self._dump_importing:
+            return RESULT_IMPORTING
+        if reason:
+            return reason
+        accel, gyro = self._ranges()
+        if accel is None or gyro is None:
+            return RESULT_CHOOSE_RANGES
+        if kind == "dump-analyze":
+            return RESULT_ANALYZING
+        a = self._dump_analyses.get(log.number)
+        if a is None or not a.counts:
+            return RESULT_NOT_ANALYZED
+        top, k = collections.Counter(a.counts).most_common(1)[0]
+        return f"not imported · model: {top} {k}/{len(a.rows)}"
 
     def _reset_dump_analyses(self) -> None:
         self._dump_analyses = {}
@@ -1194,8 +1335,10 @@ class ImportView(QWidget):
         self.status_label.setText("")
         for n in requests:
             self._dump_result.pop(n, None)
+        self._dump_importing = set(requests)
         rid = self.worker.request_dump_import(self._path, requests)
         self._pending = ("dump-import", rid)
+        self._refresh_dump_rows()
         self._set_busy(True)
         self.cancel_button.hide()             # a dump import can't be cancelled
         self._update_controls()
@@ -1204,6 +1347,7 @@ class ImportView(QWidget):
         if self._pending != ("dump-import", rid):
             return
         self._pending = None
+        self._dump_importing = set()
         self._set_busy(False)
         if isinstance(outcome, DumpRefusal):
             for n, why in outcome.problems.items():
@@ -1252,8 +1396,41 @@ class ImportView(QWidget):
     def _update_dump_controls(self) -> None:
         accel, gyro = self._ranges()
         needs_ranges = accel is None or gyro is None
-        self.why_label.setText(WHY_TEXT)
-        self.why_label.setVisible(needs_ranges and bool(self._dump.logs))
+        self.why_label.hide()                     # the next-step line says it, above the table
+        checked = self.checked_logs()
+        wearer = bool(self.wearer.text().strip())
         self.import_button.setEnabled(not needs_ranges and bool(self._dump_analyses)
-                                      and self._pending is None and bool(self.checked_logs()))
+                                      and self._pending is None and bool(checked) and wearer)
         self.dump_now_button.setEnabled(bool(self._dump.logs) and self._pending is None)
+        text = self._next_step_text(needs_ranges, checked, wearer)
+        self.dump_next_label.setText(text)
+        self.dump_next_label.setVisible(bool(text))
+
+    def _next_step_text(self, needs_ranges: bool, checked: list[int], wearer: bool) -> str:
+        """A4: one plain line saying what to do next (or why Import is off).
+        The pre-flight check in import_dump stays as the backstop."""
+        if not self._dump.logs:
+            return ""                             # the error line says there are no readings
+        if needs_ranges:
+            return "Choose both sensor ranges to analyze the logs."
+        kind = self._pending[0] if self._pending else None
+        if kind == "dump-analyze":
+            return "Analyzing the logs…"
+        if kind == "dump-import":
+            return "Importing…"
+        if not self._dump_analyses:
+            return "The logs couldn't be analyzed (see the error below). Change a range to try again."
+        importable = [r for r in range(self.dump_table.rowCount())
+                      if self.dump_table.item(r, COL_IMPORT).flags() & Qt.ItemIsEnabled]
+        if not importable:
+            if any(ok for ok, _ in self._dump_result.values()):
+                return ("Every log that can be imported is in. "
+                        "Open them from Previous imports or Sessions.")
+            return "None of these logs can be imported; see Warnings."
+        if not checked:
+            return "Tick at least one log to import."
+        n = len(checked)
+        ready = f"{n} log{'s' if n != 1 else ''} ready."
+        if not wearer:
+            return f"{ready} Enter a Wearer to import."
+        return f"{ready} Click Import to add {'it as a session' if n == 1 else 'them as sessions'}."

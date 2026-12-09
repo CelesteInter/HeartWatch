@@ -280,7 +280,12 @@ class HeartWatchApp(QMainWindow):
         if busy:
             return
         self._go_to_section([title for title, _ in SECTION_META].index("Import & review"))
+        # Keep listening: the next visitor's dump still loads, but the logs of
+        # the one it replaces aren't dropped silently (its file is kept).
+        previous = self.importer.unimported_dump()
         self.importer.set_file(path)
+        if previous is not None and Path(previous[0]).resolve() != Path(path).resolve():
+            self.importer.note_replaced_dump(*previous)
 
     def _on_health_checked(self, status) -> None:
         self.topbar.set_ai_status(status.ready, status.message, status.daemon_reachable)

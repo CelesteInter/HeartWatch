@@ -38,6 +38,8 @@ import time  # noqa: E402
 import unittest  # noqa: E402
 from unittest import mock  # noqa: E402
 
+from PySide6.QtWidgets import QMessageBox  # noqa: E402
+
 from .. import main as app_main  # noqa: E402
 from ..data import db  # noqa: E402
 from ..data import writer as writer_mod  # noqa: E402
@@ -445,6 +447,125 @@ class SettingsPanelTests(BoundedRecordingCase):
                 handler()
                 self.assertLess(time.monotonic() - t0, FAST_S)
                 box.warning.assert_called_once()
+
+
+class SettingsImportedDeleteTests(BoundedRecordingCase):
+    """Import follow-ups B3: deleting an imported session warns that its log
+    stays marked as imported (Delete / Cancel, Cancel the default). What
+    the delete removes is unchanged: the database rows only."""
+
+    NOTES = "capture HeartWatch/test/captures/20261208-131336_Test_5f0b20a5.txt sha256:" + "ab" * 32
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.shown: list = []
+
+    def imported(self) -> int:
+        t0 = 1_796_000_000_000
+        return self.writer.import_session(
+            label=None, accel_scale=1 / 16384, gyro_scale=1 / 131, started_at=t0,
+            ended_at=t0 + 2_000, notes=self.NOTES,
+            imu_rows=[(t0 + 10 * i, 1, 2, 3, 4, 5, 6) for i in range(200)],
+            hr_rows=[(t0, 70, None), (t0 + 1_000, 71, None)],
+            pred_rows=[(t0 + 2_000, "Still", 0.9, "test")])
+
+    def rows_of(self, sid: int) -> dict[str, int]:
+        with contextlib.closing(db._connect()) as conn:
+            return {t: conn.execute(f"SELECT COUNT(*) FROM {t} WHERE {col} = ?", (sid,)).fetchone()[0]
+                    for t, col in (("sessions", "id"), ("imu_samples", "session_id"),
+                                   ("hr_samples", "session_id"), ("predictions", "session_id"))}
+
+    def pick(self, panel, sid: int) -> None:
+        panel._refresh_session_picker()
+        picker = panel._session_picker
+        picker.setCurrentIndex(picker.findData(sid))
+        self.assertEqual(picker.currentData(), sid)
+
+    def press(self, role):
+        """A stand-in for QMessageBox.exec that presses the button with `role`
+        (None: the box is closed without pressing anything)."""
+        def exec_(box):
+            self.shown.append(box)
+            if role is not None:
+                next(b for b in box.buttons() if box.buttonRole(b) == role).click()
+            return 0
+        return exec_
+
+    def test_is_imported_session(self) -> None:
+        imported = self.imported()
+        seeded = self.writer.seed_demo_session("Sitting", 5.0)
+        self.assertTrue(db.is_imported_session(imported))
+        self.assertFalse(db.is_imported_session(seeded))
+        self.assertFalse(db.is_imported_session(imported + seeded + 100))
+
+    def test_the_warning_box(self) -> None:
+        box, delete = settings_mod.imported_delete_box(None, "#4 · Unlabeled · Dec 08, 13:13")
+        self.addCleanup(box.deleteLater)
+        self.assertEqual(box.text(), "Delete #4 · Unlabeled · Dec 08, 13:13?")
+        self.assertIn("This session was imported from a watch log. Deleting it removes it from "
+                      "the app, but the log stays marked as imported, so it can't be imported "
+                      "again.", box.informativeText())
+        self.assertEqual(sorted(b.text() for b in box.buttons()), ["Cancel", "Delete"])
+        self.assertEqual(delete.text(), "Delete")
+        self.assertIs(box.defaultButton(), box.button(QMessageBox.Cancel))
+        self.assertIs(box.escapeButton(), box.button(QMessageBox.Cancel))
+
+    def test_cancel_on_an_imported_session_deletes_nothing(self) -> None:
+        window = self.sim_window()
+        sid = self.imported()
+        self.pick(window.settings, sid)
+        before = self.rows_of(sid)
+        for role in (QMessageBox.RejectRole, None):        # Cancel, or the box just closed
+            with self.subTest(role=role), \
+                    mock.patch.object(settings_mod.QMessageBox, "exec", self.press(role)), \
+                    mock.patch.object(settings_mod.QMessageBox, "question") as question, \
+                    mock.patch.object(self.writer, "delete_session") as delete:
+                window.settings._on_delete_clicked()
+            delete.assert_not_called()
+            question.assert_not_called()
+        self.assertEqual(len(self.shown), 2)
+        self.assertIn(settings_mod.IMPORTED_DELETE_WARNING, self.shown[0].informativeText())
+        self.assertEqual(self.rows_of(sid), before)
+        self.assertEqual(before["sessions"], 1)
+
+    def test_delete_on_an_imported_session_removes_its_database_rows(self) -> None:
+        window = self.sim_window()
+        sid = self.imported()
+        self.pick(window.settings, sid)
+        with mock.patch.object(settings_mod.QMessageBox, "exec",
+                               self.press(QMessageBox.DestructiveRole)):
+            window.settings._on_delete_clicked()
+        self.assertEqual(len(self.shown), 1)
+        self.assertEqual(self.rows_of(sid), {"sessions": 0, "imu_samples": 0, "hr_samples": 0,
+                                             "predictions": 0})
+        self.assertEqual(window.settings._seed_status.text(), f"Deleted session #{sid}.")
+
+    def test_a_session_that_was_not_imported_keeps_the_usual_question(self) -> None:
+        window = self.sim_window()
+        sid = self.writer.seed_demo_session("Sitting", 5.0)
+        self.pick(window.settings, sid)
+        with mock.patch.object(settings_mod.QMessageBox, "question",
+                               return_value=QMessageBox.Yes) as question, \
+                mock.patch.object(settings_mod, "imported_delete_box") as warning:
+            window.settings._on_delete_clicked()
+        warning.assert_not_called()
+        question.assert_called_once()
+        self.assertIn("permanently removes its IMU samples", question.call_args.args[2])
+        self.assertEqual(question.call_args.args[4], QMessageBox.No)       # No is the default
+        self.assertEqual(self.rows_of(sid)["sessions"], 0)
+
+    def test_an_unreadable_database_falls_back_to_the_usual_question(self) -> None:
+        window = self.sim_window()
+        sid = self.imported()
+        self.pick(window.settings, sid)
+        with mock.patch.object(db, "is_imported_session",
+                               side_effect=sqlite3.OperationalError("x")), \
+                mock.patch.object(settings_mod.QMessageBox, "question",
+                                  return_value=QMessageBox.No) as question, \
+                self.assertLogs("heartwatch.db", "WARNING"):
+            window.settings._on_delete_clicked()
+        question.assert_called_once()
+        self.assertEqual(self.rows_of(sid)["sessions"], 1)
 
 
 if __name__ == "__main__":

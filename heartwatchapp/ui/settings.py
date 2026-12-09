@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import datetime
 import logging
+import sqlite3
 from collections.abc import Callable
 
 from PySide6.QtCore import Signal
@@ -49,6 +50,30 @@ def delete_refusal(session_id: int, recording_id: int | None) -> str | None:
             "before deleting it."
         )
     return None
+
+
+IMPORTED_DELETE_WARNING = (
+    "This session was imported from a watch log. Deleting it removes it from the "
+    "app, but the log stays marked as imported, so it can't be imported again."
+)
+DELETE_REMOVES = "This permanently removes its IMU samples, HR samples, and predictions."
+
+
+def imported_delete_box(parent: QWidget | None, label: str) -> tuple[QMessageBox, QPushButton]:
+    """The confirmation for deleting an imported session: the warning that
+    its imports.csv row stays (so the log is refused if imported again),
+    Delete / Cancel, Cancel the default. Returns the box and its Delete
+    button (the box's clickedButton() is it only if Delete was pressed)."""
+    box = QMessageBox(parent)
+    box.setIcon(QMessageBox.Warning)
+    box.setWindowTitle("Delete session")
+    box.setText(f"Delete {label}?")
+    box.setInformativeText(f"{IMPORTED_DELETE_WARNING}\n\n{DELETE_REMOVES}")
+    delete = box.addButton("Delete", QMessageBox.DestructiveRole)
+    cancel = box.addButton(QMessageBox.Cancel)
+    box.setDefaultButton(cancel)
+    box.setEscapeButton(cancel)
+    return box, delete
 
 
 def _left(w: QWidget) -> QWidget:
@@ -272,6 +297,17 @@ class SettingsView(QWidget):
             text = f"#{s['id']} · {s['label'] or 'Unlabeled'} · {started:%b %d, %H:%M}"
             self._session_picker.addItem(text, s["id"])
 
+    def _is_imported(self, session_id: int) -> bool:
+        """Whether the session came from Import & review (data/db.py's
+        is_imported_session: its device and notes). If the database can't
+        be read, False: the usual confirmation, never a wrong warning."""
+        try:
+            return db.is_imported_session(session_id)
+        except sqlite3.Error as exc:
+            logger.warning("Developer panel: can't tell if session #%s was imported: %s",
+                           session_id, exc)
+            return False
+
     def _on_delete_clicked(self) -> None:
         if self.writer is None or self._session_picker.count() == 0:
             return
@@ -282,16 +318,24 @@ class SettingsView(QWidget):
             QMessageBox.warning(self, "Delete session", refusal)
             self._refresh_session_picker()
             return
-        reply = QMessageBox.question(
-            self,
-            "Delete session",
-            f"Delete {label}?\n\nThis permanently removes its IMU samples, "
-            "HR samples, and predictions.",
-            QMessageBox.Yes | QMessageBox.No,
-            QMessageBox.No,
-        )
-        if reply != QMessageBox.Yes:
-            return
+        if self._is_imported(session_id):
+            # Import follow-ups B3: the delete is unchanged (database rows
+            # only), but say that the log stays marked as imported.
+            box, delete = imported_delete_box(self, label)
+            box.exec()
+            if box.clickedButton() is not delete:
+                return
+        else:
+            reply = QMessageBox.question(
+                self,
+                "Delete session",
+                f"Delete {label}?\n\nThis permanently removes its IMU samples, "
+                "HR samples, and predictions.",
+                QMessageBox.Yes | QMessageBox.No,
+                QMessageBox.No,
+            )
+            if reply != QMessageBox.Yes:
+                return
         # Checked again after the question: a recording may have started
         # while it was open.
         refusal = delete_refusal(session_id, self._recording_session_id())
