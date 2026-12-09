@@ -287,7 +287,8 @@ class DashboardView(QWidget):
         for i, s in enumerate(sessions):
             if i:
                 card.body().addWidget(Divider())
-            name, activity = session_title(s["label"], s.get("device_id"), s.get("mostly"))
+            name, activity = session_title(s["label"], s.get("device_id"), s.get("mostly"),
+                                           s.get("name"))
             meta = _format_session_meta(s["started_at"], s["duration_s"])
             card.body().addWidget(SessionRow(name, meta, activity, s["peak_bpm"], self.theme))
         card.body().addStretch(1)

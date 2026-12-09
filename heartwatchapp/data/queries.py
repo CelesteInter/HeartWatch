@@ -533,13 +533,27 @@ def active_time(
     )
 
 
+def _names(rows, notes_col: int, device_col: int) -> dict[int, str | None]:
+    """{id: name} for each row: an imported session's import notes (data/
+    dump_sessions.py's import_notes(), read once), else None. Reads only."""
+    if not any(r[device_col] == db.IMPORT_DEVICE_ID for r in rows):
+        return {r[0]: None for r in rows}
+    names = dump_sessions.import_notes()
+    return {r[0]: (dump_sessions.session_name(r[notes_col], names)
+                   if r[device_col] == db.IMPORT_DEVICE_ID else None) for r in rows}
+
+
 def _attach_mostly(conn: sqlite3.Connection, sessions: dict[int, "_Session"],
-                   device_ids: dict[int, str | None]) -> dict[int, str | None]:
+                   device_ids: dict[int, str | None],
+                   names: dict[int, str | None] | None = None) -> dict[int, str | None]:
     """{id: the activity with the most predicted time} for imported sessions
-    (device_id db.IMPORT_DEVICE_ID) that have no label; None for the rest.
-    Shown as "Imported · mostly Walking" (ui/widgets.py's session_title())."""
+    (device_id db.IMPORT_DEVICE_ID) that have no label or have a name;
+    None for the rest. Shown as "Imported · mostly Walking" or "<name> ·
+    mostly Walking" (ui/widgets.py's session_title())."""
+    names = names or {}
     wanted = {sid: s for sid, s in sessions.items()
-              if s.label is None and device_ids.get(sid) == db.IMPORT_DEVICE_ID}
+              if (s.label is None or names.get(sid))
+              and device_ids.get(sid) == db.IMPORT_DEVICE_ID}
     _attach_rows(conn, wanted, with_predictions=True, with_hr=False)
     return {sid: (stats.mostly_activity(s.predictions, s.started_at, s.end_ms)
                   if sid in wanted else None) for sid, s in sessions.items()}
@@ -553,17 +567,18 @@ def list_recent_sessions(
     """The `n` newest finished sessions, newest first, for the Dashboard's
     "Recent sessions" list. Each dict has: id, started_at, ended_at,
     duration_s, label, peak_bpm (None if the session has no HR samples),
-    device_id, and mostly (see _attach_mostly())."""
+    device_id, mostly (see _attach_mostly()) and name (see _names())."""
     with connection(conn, path) as c:
         rows = c.execute(
-            "SELECT id, started_at, ended_at, label, device_id FROM sessions "
+            "SELECT id, started_at, ended_at, label, device_id, notes FROM sessions "
             "WHERE ended_at IS NOT NULL ORDER BY started_at DESC, id DESC LIMIT ?",
             (n,),
         ).fetchall()
         sessions = {r[0]: _Session(r[0], r[1], r[2], r[3]) for r in rows}
         _attach_rows(c, sessions, with_predictions=False)
         device_ids = {r[0]: r[4] for r in rows}
-        mostly = _attach_mostly(c, sessions, device_ids)
+        names = _names(rows, 5, 4)
+        mostly = _attach_mostly(c, sessions, device_ids, names)
         capped = dump_sessions.dump_session_ids(list(sessions), conn=c) if sessions else set()
     out = []
     for s in sessions.values():
@@ -578,6 +593,7 @@ def list_recent_sessions(
                 "peak_bpm": peak[0] if peak is not None else None,
                 "device_id": device_ids[s.id],
                 "mostly": mostly[s.id],
+                "name": names[s.id],
                 "hr_capped": s.id in capped,
             }
         )
@@ -600,13 +616,14 @@ def list_sessions(
     same here as on the Dashboard. `activity_filter` matches the session's
     own label. Each dict has: id, started_at, ended_at, duration_s,
     device_id, label, sample_count (IMU rows), avg_bpm, peak_bpm (both None
-    if the session has no HR samples), mostly (see _attach_mostly())."""
+    if the session has no HR samples), mostly (see _attach_mostly()) and
+    name (see _names())."""
     now_ms = _now_ms() if now_ms is None else now_ms
     start_ms, end_ms = resolve_range(range_name, now_ms, tz)
     with connection(conn, path) as c:
         rows = c.execute(
             "SELECT s.id, s.started_at, s.ended_at, s.device_id, s.label, "
-            "(SELECT COUNT(*) FROM imu_samples i WHERE i.session_id = s.id) "
+            "(SELECT COUNT(*) FROM imu_samples i WHERE i.session_id = s.id), s.notes "
             "FROM sessions s "
             "WHERE (? IS NULL OR s.label = ?) AND s.started_at >= ? AND s.started_at < ? "
             "ORDER BY s.started_at DESC, s.id DESC LIMIT ?",
@@ -616,7 +633,8 @@ def list_sessions(
             r[0]: _Session(r[0], r[1], r[2] if r[2] is not None else now_ms, r[4]) for r in rows
         }
         _attach_rows(c, sessions, with_predictions=False)
-        mostly = _attach_mostly(c, sessions, {r[0]: r[3] for r in rows})
+        names = _names(rows, 6, 3)
+        mostly = _attach_mostly(c, sessions, {r[0]: r[3] for r in rows}, names)
         capped = dump_sessions.dump_session_ids(list(sessions), conn=c) if sessions else set()
     out = []
     for r in rows:
@@ -634,6 +652,7 @@ def list_sessions(
                 "avg_bpm": stats.average_hr(s.hr),
                 "peak_bpm": peak[0] if peak is not None else None,
                 "mostly": mostly[s.id],
+                "name": names[s.id],
                 "hr_capped": s.id in capped,
             }
         )

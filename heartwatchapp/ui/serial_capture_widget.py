@@ -65,6 +65,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .. import config
 from ..ml.log_dump import WatchState
 from ..sources.serial_log_reader import read_until_idle
 
@@ -119,6 +120,7 @@ class SerialCaptureWorker(QObject):
     """Runs read_until_idle on a background thread and reports back via signals."""
 
     line_received = Signal(str)
+    opened = Signal()         # the port is open (it closes before finished/failed)
     finished = Signal(list)   # list[str] of captured lines (may be empty)
     failed = Signal(str)      # error message, e.g. the port doesn't exist
 
@@ -142,6 +144,7 @@ class SerialCaptureWorker(QObject):
                 first_byte_timeout=self.first_byte_timeout,
                 on_line=self.line_received.emit,  # crosses to the GUI thread safely
                 stop_event=self.stop_event,
+                on_open=self.opened.emit,
             )
         except (serial.SerialException, OSError) as e:
             self.failed.emit(str(e))
@@ -155,6 +158,10 @@ class SerialCaptureWidget(QWidget):
     capture_finished = Signal(list)  # emitted with list[str] when lines were captured
     watch_status_changed = Signal(str)  # the status text, after each "State changed:" line
     dump_finished = Signal(list, int)   # while listening: (lines since the last save, end index)
+    # (open, port): True once a capture has opened its port, False when it has
+    # closed it again -- however the capture ended (Stop, quiet, an error, the
+    # cable pulled, the app closing). The window's connection pill follows it.
+    port_open_changed = Signal(bool, str)
 
     def __init__(
         self,
@@ -179,6 +186,7 @@ class SerialCaptureWidget(QWidget):
         self._listening = False
         self._received: list[str] = []        # every line of this capture, in order
         self._saved_upto = 0                  # lines before this index are saved
+        self._open_port: str | None = None    # the port a capture has open, if any
 
         self.port_combo = QComboBox()
         self.port_combo.setMinimumContentsLength(24)
@@ -194,6 +202,9 @@ class SerialCaptureWidget(QWidget):
         self.keep_listening = QCheckBox("Keep listening")
         self.keep_listening.setToolTip("Keep the port open until Stop, so the watch's status "
                                        "keeps updating while it records.")
+        # Ticked from the start with HEARTWATCH_KEEP_LISTENING=1 (run_demo.sh);
+        # listening still only starts when Capture is pressed.
+        self.keep_listening.setChecked(config.keep_listening())
         self.watch = WatchState()
         self._clock = time.monotonic
         self.watch_status = QLabel(self.watch.text(0.0))
@@ -302,6 +313,8 @@ class SerialCaptureWidget(QWidget):
         )
         self._worker.moveToThread(self._thread)
 
+        port = self.port
+        self._worker.opened.connect(lambda: self._set_open_port(port))
         self._thread.started.connect(self._worker.run)
         self._worker.line_received.connect(self.log_view.appendPlainText)
         self._worker.line_received.connect(self._on_line)
@@ -325,8 +338,18 @@ class SerialCaptureWidget(QWidget):
         self.status.setText("Stopping…")
         self._update_controls()
 
+    def _set_open_port(self, port: str | None) -> None:
+        """Note which port is open (None: none) and say so if it changed."""
+        old, self._open_port = self._open_port, port
+        if port is not None and port != old:
+            self.port_open_changed.emit(True, port)
+        elif port is None and old is not None:
+            self.port_open_changed.emit(False, old)
+
     @Slot()
     def _cleanup(self) -> None:
+        # The reader has returned (or raised), so its port is closed.
+        self._set_open_port(None)
         if self._worker is not None:
             self._worker.deleteLater()
         if self._thread is not None:
@@ -425,6 +448,7 @@ class SerialCaptureWidget(QWidget):
         if thread is None:
             return
         self._stopping = True
+        self._set_open_port(None)           # closing: the pill must not stay "Connected"
         if self._stop_event is not None:
             self._stop_event.set()
         thread.quit()  # only takes effect once the worker's run() returns

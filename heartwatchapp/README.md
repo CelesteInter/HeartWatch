@@ -148,6 +148,32 @@ changes nothing. Either way a report goes to `ml/runs/<time>-v2/report.md` (`arc
 
 ## Demo prep
 
+### Demo kit (run_demo.sh)
+
+The demo runs on its own folder, `HeartWatch/demo/` (git-ignored): its database,
+captures folder and imports.csv. Build it, check it and start it from the repo root:
+
+```bash
+heartwatchapp/.venv/bin/python -m heartwatchapp.tools.build_demo_db --reset   # clean rebuild
+./heartwatchapp/run_demo.sh --check                                           # pre-flight check
+./heartwatchapp/run_demo.sh                                                   # the app on the demo data
+```
+
+- **Test with `./heartwatchapp/run_demo.sh --trial`**: the app runs on a throwaway copy in
+  `HeartWatch/demo_trial/`, made afresh each time; the real demo isn't written (a
+  preloaded session's Log report still reads its file from `HeartWatch/demo/captures/`).
+  `--trial --check` checks a fresh copy.
+- Back up / restore, app closed:
+  `tar -czf ~/heartwatch-demo-backup.tgz HeartWatch/demo` /
+  `rm -rf HeartWatch/demo && tar -xzf ~/heartwatch-demo-backup.tgz`.
+- Don't use Settings → Developer → Delete session on imported sessions: the log stays
+  marked as imported and can't be imported again. Undo a test import with the backup or
+  `build_demo_db --reset`.
+
+Details: [docs/demo_notes.md](docs/demo_notes.md#demo-kit-handoff-21).
+
+### By hand (older notes)
+
 The demo gets its own copy of the repo and its own database. Never point
 `HEARTWATCH_DB_PATH` at `heartwatchapp/data/heartwatch.db`.
 

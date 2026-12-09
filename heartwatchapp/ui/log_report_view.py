@@ -11,7 +11,12 @@ caption under it:
    and how fast it is turning (gyro magnitude, dashed, its own scale on
    the right). The accelerometer isn't calibrated, so no caption names a
    g value -- only the shape matters: flat = still, a steady wave =
-   walking.
+   walking. So that normal sensor noise on a still watch doesn't fill the
+   chart and look like shaking (handoff 21), the movement scale always
+   shows at least MOVEMENT_MIN_SPAN_G and the turning scale at least
+   TURNING_MIN_SPAN_DPS, centred on the data (wider data is scaled as
+   before); turning is a size, so its scale never goes below 0. A pause
+   of more than a minute adds one "No readings from ..." line under it.
 2. The model: the Still/Walking strip (ui/charts.py's draw_timeline, the
    same drawing as Import & review's timeline, activity colours from the
    theme) and, under it, how sure the model was about each window (0-1).
@@ -32,7 +37,7 @@ from pathlib import Path
 
 import numpy as np
 from matplotlib.figure import Figure
-from matplotlib.ticker import FuncFormatter, MultipleLocator
+from matplotlib.ticker import FuncFormatter, MaxNLocator, MultipleLocator
 from PySide6.QtWidgets import (QFileDialog, QGridLayout, QHBoxLayout, QLabel, QPushButton,
                                QVBoxLayout, QWidget)
 
@@ -61,12 +66,24 @@ CAPTIONS = {
 EMPTY_TEXT = {"movement": "No movement data", "model": "No model windows",
               "hr": "No heart-rate data"}
 
+# The movement chart's scales never show less than this (see axis_limits).
+MOVEMENT_MIN_SPAN_G = 1.0
+TURNING_MIN_SPAN_DPS = 50.0
+# ... nor the heart-rate scale (whole-number ticks only).
+HR_MIN_SPAN_BPM = 20.0
+
 # Time ticks fall on one of these steps (seconds), at most MAX_TICKS of them.
 TICK_STEPS_S = (1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200)
 MAX_TICKS = 8
 # Same left/right margins for every chart, so their time axes line up.
 MARGINS = dict(left=0.08, right=0.92)
 SAVE_DPI = 150
+PAGE_IN = (8.5, 11.0)     # the page the PNG's positions are designed on (inches)
+HEADER_TOP, HEADER_STEP = 0.93, 0.021   # first header row, and each row/note after it
+MOVEMENT_TOP = 0.77      # the movement chart's top, on the designed page
+HEADER_TO_CHART_IN = 0.54   # last header/note line to the movement chart's top (inches)
+GAP_LINE_IN = 0.17        # each pause line adds this much height (inches)
+GAP_FIRST_IN = 0.08       # the first pause line's top, below the movement caption's baseline
 REFUSED_TEXT = ("Not saved: a report can't go inside the captures folder ({folder}). "
                 "Choose another folder.")
 
@@ -78,6 +95,34 @@ def header_rows(report: log_report.LogReport) -> list[tuple[str, str]]:
             ("Rate assumed", report.field("rate")),
             ("Heart rate", report.field("hr")),
             ("Warnings", report.field("warnings"))]
+
+
+def movement_caption(report: log_report.LogReport) -> str:
+    """The movement chart's caption, then one line per long pause."""
+    return "\n".join([CAPTIONS["movement"], *report.gap_notes()])
+
+
+def axis_limits(y, autoscaled: tuple[float, float], min_span: float,
+                floor: float | None = None) -> tuple[float, float]:
+    """A chart scale that shows at least `min_span`: if the data in `y`
+    (NaNs ignored) spans less, `min_span` centred on the data's middle;
+    otherwise `autoscaled` (the scale matplotlib picked). With `floor`, the
+    bottom never goes below it: a centred scale moves up, an autoscaled
+    bottom is cut there. No data: `autoscaled`, unchanged."""
+    y = np.asarray(y, dtype=float)
+    y = y[np.isfinite(y)]
+    lo, hi = float(autoscaled[0]), float(autoscaled[1])
+    if not len(y):
+        return lo, hi
+    d_lo, d_hi = float(y.min()), float(y.max())
+    if d_hi - d_lo < min_span:
+        mid = (d_lo + d_hi) / 2
+        lo, hi = mid - min_span / 2, mid + min_span / 2
+        if floor is not None and lo < floor:
+            lo, hi = floor, floor + min_span
+    elif floor is not None and lo < floor:
+        lo = floor
+    return lo, hi
 
 
 # ------------------------------------------------------------- drawing
@@ -129,9 +174,11 @@ def draw_movement(ax, report: log_report.LogReport, theme: Theme):
     if len(tx):
         ax.plot(tx, ty, color=theme.c("accent"), linewidth=0.8)
         _ylabel(ax, theme, "Moving (g)")
+        ax.set_ylim(*axis_limits(ty, ax.get_ylim(), MOVEMENT_MIN_SPAN_G))
     if len(gx):
         twin.plot(gx, gy, color=theme.c("warning"), linewidth=0.8, linestyle="--", alpha=0.6)
         _ylabel(twin, theme, "Turning (°/s)")
+        twin.set_ylim(*axis_limits(gy, twin.get_ylim(), TURNING_MIN_SPAN_DPS, floor=0.0))
     if not len(tx) and not len(gx):
         _empty(ax, theme, EMPTY_TEXT["movement"])
         twin.set_yticks([])
@@ -172,6 +219,8 @@ def draw_hr(ax, report: log_report.LogReport, theme: Theme) -> None:
     if len(x):
         ax.plot(x, y, color=theme.c("danger"), linewidth=1.4)
         _ylabel(ax, theme, "bpm")
+        ax.set_ylim(*axis_limits(y, ax.get_ylim(), HR_MIN_SPAN_BPM, floor=0.0))
+        ax.yaxis.set_major_locator(MaxNLocator(integer=True))
     else:
         _empty(ax, theme, EMPTY_TEXT["hr"])
 
@@ -220,32 +269,60 @@ def report_figure(report: log_report.LogReport, title: str) -> Figure:
     charts and their captions, in the light theme's colours on white."""
     theme = Theme("light")
     text_c, muted_c = theme.c("text"), theme.c("text_muted")
-    fig = Figure(figsize=(8.5, 11), dpi=100)
+    # Positions are designed as fractions of a PAGE_IN page, then placed in
+    # three parts, top to bottom: the title, header rows and notes keep
+    # their distance from the top; the movement chart starts
+    # HEADER_TO_CHART_IN under the last of those lines (so more notes push
+    # it down instead of overlapping it), with its caption and one line per
+    # long pause under it; everything from the model chart down keeps its
+    # distance from the bottom. The page is as tall as those parts need.
+    gap_lines = report.gap_notes()
+    notes = [note for note in report.notes if note != HR_CAP_NOTE]
+    page_w, page_h = PAGE_IN
+    n_lines = len(header_rows(report)) + len(notes)
+    last_line_in = (1.0 - (HEADER_TOP - (n_lines - 1) * HEADER_STEP)) * page_h
+    band = len(gap_lines) * GAP_LINE_IN
+    height = last_line_in + HEADER_TO_CHART_IN + MOVEMENT_TOP * page_h + band
+    scale = page_h / height
+
+    def top(f: float) -> float:          # the title, header rows and notes
+        return 1.0 - (1.0 - f) * scale
+
+    def mid(f: float) -> float:          # the movement chart and its caption
+        return (f * page_h + band) / height
+
+    def bottom(f: float) -> float:       # the model and heart-rate charts
+        return f * scale
+
+    fig = Figure(figsize=(page_w, height), dpi=100)
     fig.patch.set_facecolor("#ffffff")
-    fig.text(0.07, 0.962, f"{title} · Log report", fontsize=14, fontweight="bold", color=text_c)
-    y = 0.93
+    fig.text(0.07, top(0.962), f"{title} · Log report", fontsize=14, fontweight="bold",
+             color=text_c)
+    y = HEADER_TOP
     for label, value in header_rows(report):
-        fig.text(0.07, y, label, fontsize=9, color=muted_c)
-        fig.text(0.27, y, value, fontsize=9, color=text_c, wrap=True)
-        y -= 0.021
-    for note in report.notes:
-        if note != HR_CAP_NOTE:
-            fig.text(0.07, y, note, fontsize=8.5, color=muted_c, wrap=True)
-            y -= 0.021
+        fig.text(0.07, top(y), label, fontsize=9, color=muted_c)
+        fig.text(0.27, top(y), value, fontsize=9, color=text_c, wrap=True)
+        y -= HEADER_STEP
+    for note in notes:
+        fig.text(0.07, top(y), note, fontsize=8.5, color=muted_c, wrap=True)
+        y -= HEADER_STEP
 
     left, width = 0.09, 0.80
-    ax_move = fig.add_axes((left, 0.62, width, 0.15))
+    ax_move = fig.add_axes((left, mid(0.62), width, 0.15 * scale))
     twin = draw_movement(ax_move, report, theme)
-    fig.text(0.07, 0.57, CAPTIONS["movement"], fontsize=8.5, color=muted_c, wrap=True)
-    strip = fig.add_axes((left, 0.475, width, 0.03))
-    conf = fig.add_axes((left, 0.36, width, 0.11), sharex=strip)
+    fig.text(0.07, mid(0.57), CAPTIONS["movement"], fontsize=8.5, color=muted_c, wrap=True)
+    for i, line in enumerate(gap_lines):          # under the caption, one per pause
+        fig.text(0.07, mid(0.57) - (GAP_FIRST_IN + i * GAP_LINE_IN) / height, line,
+                 fontsize=8.5, color=muted_c, va="top", wrap=True)
+    strip = fig.add_axes((left, bottom(0.475), width, 0.03 * scale))
+    conf = fig.add_axes((left, bottom(0.36), width, 0.11 * scale), sharex=strip)
     draw_model(strip, conf, report, theme)
-    fig.text(0.07, 0.31, CAPTIONS["model"], fontsize=8.5, color=muted_c, wrap=True)
-    ax_hr = fig.add_axes((left, 0.10, width, 0.16))
+    fig.text(0.07, bottom(0.31), CAPTIONS["model"], fontsize=8.5, color=muted_c, wrap=True)
+    ax_hr = fig.add_axes((left, bottom(0.10), width, 0.16 * scale))
     draw_hr(ax_hr, report, theme)
-    fig.text(0.07, 0.05, CAPTIONS["hr"], fontsize=8.5, color=muted_c, wrap=True)
+    fig.text(0.07, bottom(0.05), CAPTIONS["hr"], fontsize=8.5, color=muted_c, wrap=True)
     if HR_CAP_NOTE in report.notes:
-        fig.text(0.07, 0.025, HR_CAP_NOTE, fontsize=8.5, color=muted_c, wrap=True)
+        fig.text(0.07, bottom(0.025), HR_CAP_NOTE, fontsize=8.5, color=muted_c, wrap=True)
     _set_x([ax_move, twin, strip, conf, ax_hr], report)
     return fig
 
@@ -309,7 +386,7 @@ class LogReportView(QWidget):
                             ("hr", self._hr_chart())):
             card = Card(pad=12)
             card.body().addWidget(chart)
-            caption = _note(CAPTIONS[name])
+            caption = _note(movement_caption(report) if name == "movement" else CAPTIONS[name])
             card.body().addWidget(caption)
             if name == "hr" and HR_CAP_NOTE in report.notes:
                 self.hr_note = _note(HR_CAP_NOTE)

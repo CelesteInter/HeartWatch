@@ -13,6 +13,11 @@ capture import (device_id "capture-import", notes "capture <path>
 sha256:<hex>") and its sha256 is listed in the captures folder's
 imports.csv with format esp-dump-v0 (ml/log_dump.py's DUMP_FORMAT). No
 imports.csv, or no row for the session, means no note. Reads only.
+
+The same rows also give an imported session its name (handoff 21): the
+Notes typed in the import form are on the file's imports.csv row, and
+import_notes() maps each sha256 to them, for the session titles
+("<notes> · mostly Still", ui/widgets.py's session_title()).
 """
 
 from __future__ import annotations
@@ -51,8 +56,8 @@ def _captures_dir() -> Path | None:
         return None
 
 
-def import_formats(captures_dir: str | Path | None = None) -> dict[str, str]:
-    """{sha256 (lowercase): format} for every row of the captures folder's
+def _import_rows(captures_dir: str | Path | None) -> dict[str, dict]:
+    """{sha256 (lowercase): row} for every row of the captures folder's
     imports.csv that has a sha256. `captures_dir` defaults to
     config.captures_dir(). Empty if there's no such file or it can't be
     read."""
@@ -65,13 +70,34 @@ def import_formats(captures_dir: str | Path | None = None) -> dict[str, str]:
     try:
         with path.open(newline="", encoding="utf-8") as f:
             return {
-                (row.get("sha256") or "").strip().lower(): (row.get("format") or "").strip()
+                (row.get("sha256") or "").strip().lower(): row
                 for row in csv.DictReader(f)
                 if row.get("sha256")
             }
     except (OSError, csv.Error, UnicodeDecodeError) as exc:
         logger.warning("can't read %s: %s", path, exc)
         return {}
+
+
+def import_formats(captures_dir: str | Path | None = None) -> dict[str, str]:
+    """{sha256 (lowercase): format} for every row of the captures folder's
+    imports.csv that has a sha256 (see _import_rows())."""
+    return {sha: (row.get("format") or "").strip()
+            for sha, row in _import_rows(captures_dir).items()}
+
+
+def import_notes(captures_dir: str | Path | None = None) -> dict[str, str]:
+    """{sha256 (lowercase): notes} for every row of the captures folder's
+    imports.csv that has a sha256 and notes (see _import_rows())."""
+    rows = _import_rows(captures_dir).items()
+    return {sha: notes for sha, row in rows if (notes := (row.get("notes") or "").strip())}
+
+
+def session_name(notes_column: str | None, names: dict[str, str]) -> str | None:
+    """An imported session's name: its import notes from `names`
+    (import_notes()), found by the sha256 in its own notes column."""
+    sha = sha_from_notes(notes_column)
+    return names.get(sha.lower()) if sha else None
 
 
 def dump_shas() -> frozenset[str]:

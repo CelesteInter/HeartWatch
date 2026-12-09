@@ -233,3 +233,52 @@ Tested so far only by replaying lines from saved dumps:
 - Project tree, `data/` entry (line 233): `log_report.py (a session's Log report: the
   numbers, read-only)`; `ui/` entry (line 225): `log_report_view.py (the Log report
   tab and Save report)`.
+
+## Demo kit (handoff 21)
+
+- The demo's own database is built by `tools/build_demo_db.py`
+  (`heartwatchapp/.venv/bin/python -m heartwatchapp.tools.build_demo_db`, `--reset` to
+  start again) into `HeartWatch/demo/`. It is not `scripts/demo_db.py`, which makes a
+  made-up session for trying the summaries.
+
+### Testing without touching the demo (import follow-ups B4)
+
+Anything imported while `./heartwatchapp/run_demo.sh` is running lands in the demo
+database that's shown on the day. To try things out, use a throwaway copy:
+
+```bash
+./heartwatchapp/run_demo.sh --trial            # fresh copy in HeartWatch/demo_trial/, app runs on it
+./heartwatchapp/run_demo.sh --trial --check    # the pre-flight check on a fresh copy
+```
+
+- Every `--trial` deletes `HeartWatch/demo_trial/` and copies `HeartWatch/demo/` there
+  again, so whatever the last trial imported is gone. `HeartWatch/demo/` itself is
+  never written. It refuses if `HeartWatch/demo/.heartwatch-demo` is missing (build the
+  demo first). `HeartWatch/demo_trial/` is git-ignored.
+- Known limit: the copy's sessions and imports.csv name the preloaded files by their
+  paths in `HeartWatch/demo/captures/`, so the Log report of a preloaded session (and
+  the import's imports.csv check) reads them from the real demo folder -- read only.
+  Don't reset the demo while a trial is open.
+- `HEARTWATCH_DEMO_DIR` points run_demo.sh at another demo folder (inside the repo);
+  the default is `HeartWatch/demo`.
+
+Backup and restore (quit the app first; run from the repo root):
+
+```bash
+tar -czf ~/heartwatch-demo-backup.tgz HeartWatch/demo                 # back up
+rm -rf HeartWatch/demo && tar -xzf ~/heartwatch-demo-backup.tgz        # restore it exactly
+```
+
+Clean rebuild (deletes everything in `HeartWatch/demo/`, visitor sessions too, and
+imports the preloaded recordings again, timed just before now):
+
+```bash
+heartwatchapp/.venv/bin/python -m heartwatchapp.tools.build_demo_db --reset
+./heartwatchapp/run_demo.sh --check
+```
+
+**Don't use Settings → Developer → Delete session on an imported session.** It
+deletes the database rows only: the log stays in imports.csv, so it can't be imported
+again (Import & review shows it as "in imports.csv, but its session was deleted"). The
+app warns before such a delete. To undo a test import in the demo, restore the backup
+or rebuild with `--reset`.

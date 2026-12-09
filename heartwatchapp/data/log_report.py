@@ -44,6 +44,12 @@ one value a second) breaks at more than HR_GAP_S instead, the rule the
 session detail's heart-rate chart always had, so readings a little over a
 second apart still draw as one line.
 
+Long pauses (handoff 21): a gap of more than GAP_NOTE_S seconds between
+two movement readings is also listed in `gaps` (from the raw times, before
+any downsampling), and the Log report adds one line per pause under the
+movement chart: "No readings from M:SS to M:SS (the recording was
+paused)." The chart itself doesn't change.
+
 Standard library + numpy only. Writes nothing, anywhere.
 """
 
@@ -67,6 +73,8 @@ NO_VALUE = "—"
 PLOT_CAP = 5000          # points per plotted line, at most
 GAP_S = 1.0              # a gap longer than this breaks a line
 HR_GAP_S = 2.0           # ... a heart-rate line
+GAP_NOTE_S = 60.0        # a movement gap longer than this gets a line under the chart
+GAP_NOTE_TEXT = "No readings from {} to {} (the recording was paused)."
 # A worked-out rate this far from DUMP_RATE_HZ gets a warning.
 RATE_TOLERANCE_HZ = 0.05
 
@@ -116,6 +124,13 @@ class LogReport:
     window_end_s: np.ndarray = field(default_factory=lambda: np.zeros(0))
     window_labels: list[str] = field(default_factory=list)
     window_confidence: np.ndarray = field(default_factory=lambda: np.zeros(0))
+    # Pauses in the movement data longer than GAP_NOTE_S: (last reading
+    # before, first reading after), in seconds from started_at.
+    gaps: list[tuple[float, float]] = field(default_factory=list)
+
+    def gap_notes(self) -> list[str]:
+        """One line per long pause, for under the movement chart."""
+        return [gap_note(a, b) for a, b in self.gaps]
 
     def field(self, key: str) -> str:
         """One header value as text ("—" when the session can't give it)."""
@@ -156,6 +171,27 @@ def format_duration(seconds: float) -> str:
     h, rest = divmod(s, 3600)
     m, s = divmod(rest, 60)
     return f"{h}:{m:02d}:{s:02d}" if h else f"{m}:{s:02d} min"
+
+
+def long_gaps(t, min_gap_s: float = GAP_NOTE_S) -> list[tuple[float, float]]:
+    """(before, after) for every gap of more than `min_gap_s` between two
+    neighbouring times in `t` (seconds, in time order)."""
+    t = np.asarray(t, dtype=np.float64)
+    if len(t) < 2:
+        return []
+    at = np.flatnonzero(np.diff(t) > min_gap_s)
+    return [(float(t[i]), float(t[i + 1])) for i in at]
+
+
+def _m_ss(seconds: float) -> str:
+    """Seconds as M:SS, to the nearest second (minutes keep counting past 59)."""
+    s = int(np.floor(seconds + 0.5))
+    return f"{s // 60}:{s % 60:02d}"
+
+
+def gap_note(start_s: float, end_s: float) -> str:
+    """"No readings from 0:10 to 9:53 (the recording was paused).\""""
+    return GAP_NOTE_TEXT.format(_m_ss(start_s), _m_ss(end_s))
 
 
 # ------------------------------------------------------------ plotting
@@ -324,6 +360,7 @@ def build_report(session_id: int, *, db_path: str | Path | None = None,
             units = counts_to_units(imu[:, 1:], s["accel_scale"], s["gyro_scale"])
             rep.acc = plot_series(t, np.linalg.norm(units[:, :3], axis=1))
             rep.gyro = plot_series(t, np.linalg.norm(units[:, 3:], axis=1))
+            rep.gaps = long_gaps(t)
     if len(hr):
         rep.hr = plot_series((hr[:, 0] - started) / 1000.0, hr[:, 1], gap_s=HR_GAP_S)
     if preds:

@@ -16,13 +16,30 @@ from .theme import Theme, display_name
 
 UNLABELED_SESSION = "Unlabeled session"
 IMPORT_DEVICE_ID = "capture-import"   # data/db.py's IMPORT_DEVICE_ID (ui doesn't import data here)
+# An import's notes, used as its title, are cut to this many characters
+# (the last one "…") so a long note can't break the lists' layout.
+NAME_MAX_CHARS = 40
 
 
-def session_title(label: str | None, device_id: str | None, mostly: str | None
-                  ) -> tuple[str, str | None]:
-    """(title, activity for its color) for a session row or heading. A label
-    wins. An imported session with no label shows what the model saw most:
-    "Imported · mostly Walking". Anything else is "Unlabeled session", no color."""
+def short_name(name: str) -> str:
+    """`name`, cut to NAME_MAX_CHARS with "…" if it's longer."""
+    name = " ".join(name.split())
+    if len(name) <= NAME_MAX_CHARS:
+        return name
+    return name[:NAME_MAX_CHARS - 1].rstrip() + "…"
+
+
+def session_title(label: str | None, device_id: str | None, mostly: str | None,
+                  name: str | None = None) -> tuple[str, str | None]:
+    """(title, activity for its color) for a session row or heading. An
+    imported session with a name (the notes typed when it was imported,
+    data/dump_sessions.py's import_notes()) and model windows is
+    "<name> · mostly Still", in that activity's colour, whatever its label.
+    Otherwise a label wins. An imported session with no label shows what
+    the model saw most: "Imported · mostly Walking". Anything else is
+    "Unlabeled session", no color."""
+    if name and name.strip() and device_id == IMPORT_DEVICE_ID and mostly:
+        return f"{short_name(name)} · mostly {mostly}", mostly
     if label:
         return label, label
     if device_id == IMPORT_DEVICE_ID and mostly:

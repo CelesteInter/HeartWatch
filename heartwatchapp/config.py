@@ -18,6 +18,8 @@ a plain dict instead of touching os.environ.
   imports.csv go; see captures_dir() below.
 - HEARTWATCH_MANIFEST_PATH -- the tracked capture manifest an import
   checks for duplicates (never written); see manifest_path() below.
+- HEARTWATCH_KEEP_LISTENING -- the capture panel's "Keep listening" box
+  starts ticked; see keep_listening() below (handoff 21, run_demo.sh).
 
 Nothing here imports the rest of the app, so scripts can read these names
 before anything else (in particular data/db.py, which fixes the database
@@ -137,6 +139,34 @@ def ask_dev(environ: Mapping[str, str] = os.environ) -> bool:
         logger.warning("%s=%r isn't one of %s; leaving it off", ASK_DEV_ENV_VAR, raw,
                        ", ".join(ASK_DEV_ON))
     return False
+
+
+# --- demo settings (handoff 21; set by heartwatchapp/run_demo.sh) -----------
+
+KEEP_LISTENING_ENV_VAR = "HEARTWATCH_KEEP_LISTENING"
+_warned_flags: set[tuple[str, str]] = set()
+
+
+def _flag(environ: Mapping[str, str], name: str) -> bool:
+    """True if `name` is 1 / true / yes / on (case-insensitive). Unset,
+    empty, 0 / false / no / off give False; anything else also gives
+    False, with one warning."""
+    raw = environ.get(name) or ""
+    value = raw.strip().lower()
+    if value in ASK_DEV_ON:
+        return True
+    if value and value not in ("0", "false", "no", "off") and (name, raw) not in _warned_flags:
+        _warned_flags.add((name, raw))
+        logger.warning("%s=%r isn't one of %s; leaving it off", name, raw, ", ".join(ASK_DEV_ON))
+    return False
+
+
+def keep_listening(environ: Mapping[str, str] = os.environ) -> bool:
+    """HEARTWATCH_KEEP_LISTENING: the capture panel's "Keep listening" box
+    starts ticked. It only ticks the box; listening still starts when
+    "Capture serial logs" is pressed."""
+    return _flag(environ, KEEP_LISTENING_ENV_VAR)
+
 
 
 # --- capture import (handoff 15) -------------------------------------------

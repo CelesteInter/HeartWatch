@@ -36,8 +36,11 @@ def read_until_idle(
     max_duration: Optional[float] = None,
     on_line: Optional[Callable[[str], None]] = None,
     stop_event: Optional[threading.Event] = None,
+    on_open: Optional[Callable[[], None]] = None,
 ) -> list[str]:
-    """Collect lines from `port` until it goes quiet. Returns every line received."""
+    """Collect lines from `port` until it goes quiet. Returns every line received.
+    `on_open` is called once the port is open (the port is closed again
+    when this returns or raises)."""
     lines: list[str] = []
     buf = bytearray()
 
@@ -59,6 +62,8 @@ def read_until_idle(
     # A short read timeout keeps the loop responsive so we can check the idle timer.
     with serial.Serial(port, baudrate, timeout=0.1) as ser:
         ser.reset_input_buffer()   # drop stale bytes left over from before we opened the port
+        if on_open:
+            on_open()
         start = time.monotonic()
         last_rx: Optional[float] = None
 

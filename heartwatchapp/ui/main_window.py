@@ -153,6 +153,9 @@ class HeartWatchApp(QMainWindow):
             b.setObjectName("GhostButton")
         self.serial_capture.capture_finished.connect(self._on_serial_capture_finished)
         self.serial_capture.dump_finished.connect(self._on_serial_dump_finished)
+        # The top bar's pill: "Connected · <port>" while the panel has the
+        # watch's port open, "Disconnected" otherwise.
+        self.serial_capture.port_open_changed.connect(self.topbar.set_connection)
         self.serial_lines: list[str] = []
 
         self._build_views()

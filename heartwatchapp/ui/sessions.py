@@ -27,7 +27,7 @@ from PySide6.QtWidgets import (
 )
 
 from .. import config
-from ..data import db, log_report, queries, stats
+from ..data import db, dump_sessions, log_report, queries, stats
 from ..data.dump_sessions import HR_CAP_NOTE
 from ..llm.worker import LlmWorker
 from .log_report_view import LogReportView
@@ -191,7 +191,7 @@ class SessionsView(QWidget):
 def _activity_cell(s: dict) -> str:
     """The Sessions table's Activity column: the label, "Imported · mostly
     Walking" for an unlabeled import, else "Unlabeled"."""
-    title, activity = session_title(s["label"], s.get("device_id"), s.get("mostly"))
+    title, activity = session_title(s["label"], s.get("device_id"), s.get("mostly"), s.get("name"))
     return title if activity else "Unlabeled"
 
 
@@ -245,8 +245,12 @@ class SessionDetailDialog(QDialog):
         if session.get("started_at") is not None:
             end = session.get("ended_at") or session["started_at"]
             mostly = stats.mostly_activity(timeline["predictions"], session["started_at"], end)
-        title, _ = session_title(session.get("label"), session.get("device_id"), mostly)
+        name = (dump_sessions.session_name(session.get("notes"), dump_sessions.import_notes())
+                if session.get("device_id") == db.IMPORT_DEVICE_ID else None)
+        title, _ = session_title(session.get("label"), session.get("device_id"), mostly, name)
         lay.addWidget(heading(f"Session #{session_id} · {title}"))
+        if name:
+            lay.addWidget(muted(f"Notes: {name}"))
         lay.addWidget(
             muted(
                 f"Started {_format_dt(session.get('started_at'))} · "
