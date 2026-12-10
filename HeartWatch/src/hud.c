@@ -374,7 +374,7 @@ void setupScreens() {
 
     label_time = lv_label_create(screen_home);
     lv_obj_set_style_text_font(label_time, &lv_font_montserrat_48, 0);
-    lv_label_set_text(label_time, "12:00");
+    lv_label_set_text(label_time, "9:00");
     lv_obj_set_style_text_color(label_time, lv_color_hex(0x58A6FF), 0);
     lv_obj_set_style_text_letter_space(label_time, 2, 0);
     lv_obj_align(label_time, LV_ALIGN_CENTER, 0, 0);

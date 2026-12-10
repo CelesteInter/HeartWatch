@@ -34,6 +34,14 @@ bool mpu_init(i2c_master_bus_handle_t bus_handle)
         return false;
     }
 
+    const uint8_t power_management[] = {0x6B, 0x01};
+    result = i2c_master_transmit(
+        device_handle, power_management, sizeof(power_management), -1);
+    if (result != ESP_OK) {
+        ESP_LOGE(TAG, "Failed to wake MPU");
+        return false;
+    }
+
     uint8_t who_am_i;
     result = mpu_read_register(MPU_REG_WHO_AM_I, &who_am_i, 1);
     if (result != ESP_OK) {

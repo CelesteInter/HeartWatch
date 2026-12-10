@@ -40,9 +40,9 @@
 #define SPI_RST      GPIO_NUM_4
 
 // Timing Constants
-#define BTN_DEBOUNCE_US      50000    // 50 ms hardware debounce (short enough for triple-clicks)
-#define MULTI_CLICK_GAP_US   300000   // 200 ms window to group single/double/triple presses
-#define WAKE_TIMEOUT_MS      10000    // Keep display awake for 10 seconds after touch wake
+#define BTN_DEBOUNCE_US      75000    // 50 ms hardware debounce (short enough for triple-clicks)
+#define MULTI_CLICK_GAP_US   500000   // 500 ms window to group single/double/triple presses
+#define WAKE_TIMEOUT_MS      20000    // Keep display awake for 20 seconds after touch wake
 
 // Log Tags
 static const char *MPU_TAG      = "mpu";
@@ -154,7 +154,20 @@ void set_rtc_epoch(time_t epoch_sec) {
 void init_rtc_default(void) {
     setenv("TZ", "MST7MDT,M3.2.0,M11.1.0", 1);
     tzset();
-    set_rtc_epoch(1795460400);
+
+    struct tm build_tm = {0};
+    build_tm.tm_isdst = -1; // Let tzset() determine standard vs. daylight time
+
+    if (strptime(__DATE__ " " __TIME__, "%b %d %Y %H:%M:%S", &build_tm) != NULL) {
+        time_t build_epoch = mktime(&build_tm);
+        if (build_epoch != (time_t)-1) {
+            set_rtc_epoch(build_epoch + 25); // +25s offset accounts for compile + flash duration
+            return;
+        }
+    }
+
+    // Fallback if parsing ever fails
+    set_rtc_epoch(1797004800);
 }
 
 static uint8_t get_estimated_battery_pct(void) {
