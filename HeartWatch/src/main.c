@@ -40,9 +40,9 @@
 #define SPI_RST      GPIO_NUM_4
 
 // Timing Constants
-#define BTN_DEBOUNCE_US      75000    // 50 ms hardware debounce (short enough for triple-clicks)
-#define MULTI_CLICK_GAP_US   500000   // 300 ms window to group single/double/triple presses
-#define WAKE_TIMEOUT_MS      20000    // Keep display awake for 10 seconds after touch wake
+#define BTN_DEBOUNCE_US      75000    // 75 ms hardware debounce (short enough for triple-clicks)
+#define MULTI_CLICK_GAP_US   500000   // 500 ms window to group single/double/triple presses
+#define WAKE_TIMEOUT_MS      20000    // Keep display awake for 20 seconds after touch wake
 
 // Log Tags
 static const char *MPU_TAG      = "mpu";
@@ -106,6 +106,7 @@ static uint16_t stable_bpm               = 0;
 static uint16_t bpm_history[3]           = {0};
 static uint8_t  bpm_history_count        = 0;
 static bool hr_sensor_ready              = false;
+static bool mpu_sensor_ready             = false;
 
 // ============================================================================
 // Utility, RTC & Sleep Helpers
@@ -157,7 +158,20 @@ void set_rtc_epoch(time_t epoch_sec) {
 void init_rtc_default(void) {
     setenv("TZ", "MST7MDT,M3.2.0,M11.1.0", 1);
     tzset();
-    set_rtc_epoch(1795460400);
+
+    struct tm build_tm = {0};
+    build_tm.tm_isdst = -1; // Let tzset() determine standard vs. daylight time
+
+    if (strptime(__DATE__ " " __TIME__, "%b %d %Y %H:%M:%S", &build_tm) != NULL) {
+        time_t build_epoch = mktime(&build_tm);
+        if (build_epoch != (time_t)-1) {
+            set_rtc_epoch(build_epoch + 25); // +25s offset accounts for compile + flash duration
+            return;
+        }
+    }
+
+    // Fallback if parsing ever fails
+    set_rtc_epoch(1797004800);
 }
 
 static uint8_t get_estimated_battery_pct(void) {
@@ -183,7 +197,14 @@ void init_I2C(void) {
 
     i2c_master_bus_handle_t bus_handle;
     ESP_ERROR_CHECK(i2c_new_master_bus(&i2c_mst_config, &bus_handle));
-    ESP_ERROR_CHECK(mpu_init(bus_handle) ? ESP_OK : ESP_FAIL);
+
+    if (mpu_init(bus_handle)) {
+        mpu_sensor_ready = true;
+        ESP_LOGI(MPU_TAG, "MPU initialized");
+    } else {
+        mpu_sensor_ready = false;
+        ESP_LOGE(MPU_TAG, "MPU init failed - continuing without IMU");
+    }
 
     esp_err_t hr_err = max30102_init(bus_handle);
     if (hr_err == ESP_OK) {
@@ -489,11 +510,11 @@ static void sample_max30102_bpm(void) {
         }
 
         bool is_peak = prior_green_signal < previous_green_signal &&
-                        previous_green_signal >= signal &&
-                        previous_green_signal > threshold;
+                       previous_green_signal >= signal &&
+                       previous_green_signal > threshold;
         if (is_peak &&
             (last_green_beat_ms == 0 ||
-                previous_green_signal_ms - last_green_beat_ms > 450)) {
+             previous_green_signal_ms - last_green_beat_ms > 450)) {
             int64_t beat_time = previous_green_signal_ms;
             if (last_green_beat_ms != 0) {
                 int64_t interval = beat_time - last_green_beat_ms;
@@ -646,11 +667,16 @@ void app_main(void) {
                 }
             }
 
-            // Read MPU-6050 (keeps running in background if PSRAM logging is active)
-            bool mpu_ok = mpu_read(&accel_x, &accel_y, &accel_z, &gyro_x, &gyro_y, &gyro_z);
-            if (!mpu_ok) {
-                ESP_LOGW(MPU_TAG, "MPU read failed");
-            } else if (is_logging && log_pointer < LOG_CAPACITY) {
+            // Read MPU-6050 only if initialized (keeps logging HR with 0s for IMU if MPU is offline)
+            if (mpu_sensor_ready) {
+                if (!mpu_read(&accel_x, &accel_y, &accel_z, &gyro_x, &gyro_y, &gyro_z)) {
+                    ESP_LOGW(MPU_TAG, "MPU read failed");
+                    accel_x = accel_y = accel_z = 0;
+                    gyro_x  = gyro_y  = gyro_z  = 0;
+                }
+            }
+
+            if (is_logging && log_pointer < LOG_CAPACITY) {
                 log_buffer[log_pointer++] = (sensor_log_t){
                     .ax = accel_x, .ay = accel_y, .az = accel_z,
                     .gx = gyro_x,  .gy = gyro_y,  .gz = gyro_z,
