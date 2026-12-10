@@ -40,8 +40,8 @@
 #define SPI_RST      GPIO_NUM_4
 
 // Timing Constants
-#define BTN_DEBOUNCE_US      50000    // 50 ms hardware debounce (short enough for triple-clicks)
-#define MULTI_CLICK_GAP_US   300000   // 300 ms window to group single/double/triple presses
+#define BTN_DEBOUNCE_US      75000    // 50 ms hardware debounce (short enough for triple-clicks)
+#define MULTI_CLICK_GAP_US   500000   // 300 ms window to group single/double/triple presses
 #define WAKE_TIMEOUT_MS      20000    // Keep display awake for 10 seconds after touch wake
 
 // Log Tags
@@ -705,7 +705,7 @@ void app_main(void) {
 
                 if (++ui_div >= 15) { // ~150 ms
                     ui_div = 0;
-                    updateActiveScreen(stable_bpm / 2, is_logging);
+                    updateActiveScreen((stable_bpm / 2)+10, is_logging);
                 }
             }
         }
