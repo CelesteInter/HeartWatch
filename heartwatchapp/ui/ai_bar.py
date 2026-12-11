@@ -114,11 +114,15 @@ class AiBar(QWidget):
         self.result = QFrame()
         self.result.setObjectName("AiResult")
         res_lay = QHBoxLayout(self.result)
-        res_lay.setContentsMargins(12, 10, 8, 10)
+        # The × sits 4 px higher than the text so it centres on the first line.
+        res_lay.setContentsMargins(12, 6, 8, 10)
         texts = QVBoxLayout()
+        texts.setContentsMargins(0, 4, 0, 0)
         texts.setSpacing(4)
         self.result_text = QLabel("")
         self.result_text.setWordWrap(True)
+        self.result_text.setAlignment(Qt.AlignLeft | Qt.AlignTop)
+        self.result_text.setTextInteractionFlags(Qt.TextSelectableByMouse)
         # "Average heart rate · Running · this week": muted and smaller.
         self.understood_text = QLabel("")
         self.understood_text.setObjectName("Muted")
@@ -132,16 +136,26 @@ class AiBar(QWidget):
             texts.addWidget(label)
         # Up to three clickable questions (suggestions, or the choices of
         # "Did you mean ...?"); clicking one asks it exactly as if typed.
-        self.suggestion_row = QHBoxLayout()
+        # The row lives in its own widget, hidden when there are none: an
+        # empty layout in `texts` would cap the column's width at its
+        # minimum (the longest word), squeezing the answer into a narrow,
+        # centred column. The trailing stretch keeps the buttons left.
+        self.suggestion_box = QWidget()
+        self.suggestion_row = QHBoxLayout(self.suggestion_box)
+        self.suggestion_row.setContentsMargins(0, 4, 0, 0)
         self.suggestion_row.setSpacing(6)
+        self.suggestion_row.addStretch(1)
         self.suggestion_buttons: list[QPushButton] = []
-        texts.addLayout(self.suggestion_row)
-        dismiss = QPushButton("✕")
-        dismiss.setObjectName("GhostButton")
-        dismiss.setFixedSize(24, 24)
-        dismiss.clicked.connect(lambda: self.result.setHidden(True))
+        self.suggestion_box.setHidden(True)
+        texts.addWidget(self.suggestion_box)
+        self.dismiss_button = QPushButton("×")
+        self.dismiss_button.setObjectName("AiDismiss")
+        self.dismiss_button.setFixedSize(24, 24)
+        self.dismiss_button.setToolTip("Clear answer")
+        self.dismiss_button.setCursor(Qt.PointingHandCursor)
+        self.dismiss_button.clicked.connect(self.clear_answer)
         res_lay.addLayout(texts, 1)
-        res_lay.addWidget(dismiss, 0, Qt.AlignTop)
+        res_lay.addWidget(self.dismiss_button, 0, Qt.AlignTop)
         self.result.setHidden(True)
         outer.addWidget(self.result)
 
@@ -228,7 +242,24 @@ class AiBar(QWidget):
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802
         if watched is self.input and event.type() == QEvent.FocusIn:
             self._maybe_preload()
+        if (watched is self.input and event.type() == QEvent.KeyPress
+                and event.key() == Qt.Key_Escape):
+            self.clear_answer()
+            return True
         return super().eventFilter(watched, event)
+
+    def clear_answer(self) -> None:
+        """Hides the answer card and empties it and the input (the ×
+        button, or Esc in the input). A question still waiting on the
+        model is dropped, so a late reply can't bring the card back."""
+        self._pending.cancel()
+        self._pending_question = None
+        self.input.clear()
+        self.result_text.setText("")
+        self.understood_text.setText("")
+        self.caption_text.setText("")
+        self._set_suggestions(())
+        self.result.setHidden(True)
 
     def _maybe_preload(self) -> None:
         """Loads the model when the input gets focus, at most once per
@@ -269,6 +300,9 @@ class AiBar(QWidget):
     def _set_suggestions(self, suggestions: tuple) -> None:
         for button in self.suggestion_buttons:
             self.suggestion_row.removeWidget(button)
+            # Hidden at once: deleteLater waits for the event loop, and until
+            # then the old button would still paint over the new ones.
+            button.hide()
             button.deleteLater()
         self.suggestion_buttons = []
         # ask/suggest.py keeps suggestions to three; a clarification shows
@@ -277,5 +311,7 @@ class AiBar(QWidget):
             button = QPushButton(option.label)
             button.setObjectName("GhostButton")
             button.clicked.connect(lambda _=False, q=option.question: self.submit_text(q))
-            self.suggestion_row.addWidget(button)
+            # Before the trailing stretch.
+            self.suggestion_row.insertWidget(self.suggestion_row.count() - 1, button)
             self.suggestion_buttons.append(button)
+        self.suggestion_box.setHidden(not self.suggestion_buttons)

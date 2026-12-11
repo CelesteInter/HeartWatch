@@ -217,6 +217,19 @@ class Theme:
             border: 1px solid {t['border']};
             border-radius: {RADIUS_CONTROL}px;
         }}
+        QPushButton#AiDismiss {{
+            background: transparent;
+            color: {t['text_muted']};
+            border: none;
+            border-radius: 12px;
+            padding: 0px;
+            font-size: 18px;
+        }}
+        QPushButton#AiDismiss:hover {{
+            background: {t['surface_2']};
+            color: {t['text']};
+        }}
+        QPushButton#AiDismiss:pressed {{ background: {t['border']}; }}
 
         /* --- generic controls in stub views --- */
         QRadioButton, QCheckBox {{ font-size: 13px; }}
