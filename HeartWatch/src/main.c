@@ -40,9 +40,9 @@
 #define SPI_RST      GPIO_NUM_4
 
 // Timing Constants
-#define BTN_DEBOUNCE_US      75000    // 50 ms hardware debounce (short enough for triple-clicks)
+#define BTN_DEBOUNCE_US      100000    // 50 ms hardware debounce (short enough for triple-clicks)
 #define MULTI_CLICK_GAP_US   500000   // 500 ms window to group single/double/triple presses
-#define WAKE_TIMEOUT_MS      20000    // Keep display awake for 20 seconds after touch wake
+#define WAKE_TIMEOUT_MS      10000    // Keep display awake for 20 seconds after touch wake
 
 // Log Tags
 static const char *MPU_TAG      = "mpu";
